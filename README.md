@@ -16,6 +16,13 @@
 
 听书架是一个适合个人和家庭的自托管中文阅读器。把小说、文稿或笔记导入自己的服务器，整理成书、章、节。在电脑上校对正文，在手机浏览器里继续阅读或收听。每个账号有独立的书库、进度和参考声音。
 
+<p align="center">
+  <a href="https://youtu.be/ResfFQSzAbI">
+    <img src="docs/images/youtube-cover.webp" alt="《我用 AI 给自己做了个听书架》视频封面，90 万字，45 小时" width="640"><br>
+    <strong>▶ 在 YouTube 观看产品介绍</strong>
+  </a>
+</p>
+
 **想把整本中文书做成有声书，首推 [语音工厂 TaleShelf Speech Factory](https://github.com/leoli-dev/tale-shelf-speech-factory)。** 它可以在自己的 NVIDIA 显卡上运行 Qwen3-TTS 和 CosyVoice 3，把一节正文连同时间轴和质检报告一起交回书架。[查看两端接入步骤 →](docs/factory.md)
 
 ![阅览室主题的书库，顶部可以从上次读到的《灯塔来信》继续](docs/images/reading-room-library-desktop.webp)
