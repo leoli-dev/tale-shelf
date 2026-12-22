@@ -17,8 +17,8 @@
 听书架是一个适合个人和家庭的自托管中文阅读器。把小说、文稿或笔记导入自己的服务器，整理成书、章、节。在电脑上校对正文，在手机浏览器里继续阅读或收听。每个账号有独立的书库、进度和参考声音。
 
 <p align="center">
-  <a href="https://youtu.be/ResfFQSzAbI">
-    <img src="docs/images/youtube-cover.webp" alt="《我用 AI 给自己做了个听书架》视频封面，90 万字，45 小时" width="640"><br>
+  <a href="https://youtu.be/758-DyFWkVg">
+    <img src="docs/images/youtube-cover.webp" alt="听书架 × 语音工厂，从 TXT 到有声书" width="640"><br>
     <strong>▶ 在 YouTube 观看产品介绍</strong>
   </a>
 </p>
