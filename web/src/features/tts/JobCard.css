@@ -1,0 +1,3 @@
+.p0-jobcard{display:flex;flex-direction:column;gap:8px;padding:10px 12px 12px;border-radius:12px;border:1px dashed var(--control-border)}.p0-jobcard .top{display:flex;align-items:baseline;gap:8px;font-size:13.5px;flex-wrap:wrap}.p0-jobcard .top b{flex:1;overflow-wrap:anywhere}.p0-jobcard .state{font-size:12px;color:var(--accent-soft);font-variant-numeric:tabular-nums}.p0-jobcard.failed .state{color:var(--warn)}.p0-jobcard .btns{display:flex;gap:8px}.p0-jobcard .note{font-size:12.5px;line-height:1.55;color:var(--muted);overflow-wrap:anywhere}
+.p0-jobcard .factory-failure-issues{margin:4px 0 0;padding-left:18px;font-size:12.5px;line-height:1.55;color:var(--muted);overflow-wrap:anywhere}
+.p0-jobcard .job-error p{margin:0}

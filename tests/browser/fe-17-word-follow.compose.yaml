@@ -1,0 +1,30 @@
+services:
+  web:
+    image: node:22.16.0-bookworm-slim
+    working_dir: /source/web
+    environment: {__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: web}
+    command: [sh, -ec, 'npm ci && npm run dev -- --port 5173']
+    volumes:
+      - ${FE17_SOURCE:?}:/source:ro
+      - modules:/source/web/node_modules
+  browser:
+    image: ${FE17_BROWSER_IMAGE:-taleshelf-fe17-thorium:local}
+    build: {context: ../.., dockerfile: tests/browser/Dockerfile, target: shell-checks}
+    working_dir: /work
+    shm_size: 1gb
+    environment:
+      NODE_PATH: /work/node_modules
+      EVIDENCE_DIR: /evidence
+      FE17_ORIGIN: http://web:5173
+    volumes:
+      - ${FE17_SOURCE:?}:/source:ro
+      - ${EVIDENCE_DIR:?}:/evidence
+      - ${DESIGN_ROOT:?}:/design:ro
+    command: [node, /source/tests/browser/fe-17-word-follow.cjs]
+volumes:
+  modules:
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${FE17_NETWORK_SUBNET:-10.231.167.0/24}

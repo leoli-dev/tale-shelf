@@ -1,0 +1,45 @@
+services:
+  prepare:
+    image: alpine:3.22
+    network_mode: none
+    volumes:
+      - work:/workspace
+    command: [tar, -xf, '-', -C, /workspace]
+  rust:
+    image: taleshelf-ci-rust:1.88.0
+    build: {context: /tmp/taleshelf-source, target: rust-toolchain}
+    network_mode: bridge
+    working_dir: /workspace
+    environment:
+      CARGO_TARGET_DIR: /target
+      TALESHELF_DTO_FIXTURES: /fixtures/dto.json
+      # Shared dev machines run several Rust builds at once; keep the CI
+      # container at two jobs so rustc never trips the host OOM killer.
+      CARGO_BUILD_JOBS: "2"
+    volumes:
+      - work:/workspace
+      - cargo-registry:/usr/local/cargo/registry
+      - cargo-target:/target
+      - fixtures:/fixtures
+  python:
+    image: python:3.13-slim
+    network_mode: none
+    working_dir: /workspace
+    volumes:
+      - work:/workspace:ro
+  node:
+    image: node:22.16.0-bookworm-slim
+    network_mode: bridge
+    working_dir: /workspace
+    volumes:
+      - work:/workspace
+      - fixtures:/fixtures
+volumes:
+  work:
+  fixtures:
+  cargo-registry:
+    external: true
+    name: ${CI_CACHE_NAME}-registry
+  cargo-target:
+    external: true
+    name: ${CI_CACHE_NAME}-target

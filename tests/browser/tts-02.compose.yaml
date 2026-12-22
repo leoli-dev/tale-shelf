@@ -1,0 +1,24 @@
+services:
+  synthetic-keyring:
+    image: python:3.13-slim
+    user: '10001:10001'
+    command: [python3, -I, /fixture/tts-02-keyring.py]
+    volumes:
+      - state:/data/state
+      - ${TALESHELF_BROWSER_SOURCE:?}/tests/browser:/fixture:ro
+    depends_on:
+      init-volumes: {condition: service_completed_successfully}
+    restart: 'no'
+  api:
+    environment:
+      TALESHELF_ENABLE_FAKE_TTS: '1'
+      TALESHELF_MASTER_KEYRING_PATH: /data/state/synthetic-master-ring
+    depends_on:
+      synthetic-keyring: {condition: service_completed_successfully}
+  worker:
+    environment:
+      TALESHELF_ENABLE_FAKE_TTS: '1'
+      TALESHELF_WORKER_SLOTS: '2'
+      TALESHELF_MASTER_KEYRING_PATH: /data/state/synthetic-master-ring
+    depends_on:
+      synthetic-keyring: {condition: service_completed_successfully}

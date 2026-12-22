@@ -1,0 +1,16 @@
+.ts-sheet.review-confirm[open] { display:flex; flex-direction:column; max-height:calc(100dvh - 40px); }
+.review-confirm > header,.review-confirm > .foot { flex:none; }
+.review-confirm .body { min-height:0; overflow:auto; line-height:1.7; overflow-wrap:anywhere; padding:20px 24px; }
+.review-confirm .body p { margin:10px 0; font-size:14px; }
+.review-confirm strong { color:var(--warn); }
+.review-confirm .review-range { padding:10px 14px; border-radius:8px; background:var(--hover); max-height:120px; overflow-y:auto; }
+.review-confirm .review-range summary { cursor:pointer; font-size:14px; }
+.review-confirm .review-range[open] summary { margin-bottom:6px; }
+.review-confirm .foot { display:flex; flex-wrap:wrap; gap:10px; justify-content:flex-end; padding:14px 24px; }
+.review-confirm .p0-label { display:grid; gap:5px; margin-top:14px; font-size:14px; }
+.review-confirm .p0-select { width:100%; min-width:0; max-width:100%; }
+.review-confirm .body a { color:var(--accent); }
+.review-confirm .review-scope { font-weight:600; }
+@media(max-width:600px){
+ .review-confirm .body,.review-confirm .foot { padding:14px; }
+}

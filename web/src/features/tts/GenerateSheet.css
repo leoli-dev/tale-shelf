@@ -1,0 +1,36 @@
+.generate-sheet fieldset{padding:0;margin:0;border:0;min-width:0}
+.generate-sheet .p0-label{display:block;margin-top:20px;font-size:14px;font-weight:700}
+.generate-sheet .p0-search{position:relative;display:flex;align-items:center;gap:8px;margin-top:8px}
+.generate-sheet .p0-search input{width:100%;min-width:0}
+.generate-sheet .p0-params{margin-top:20px;border-radius:12px;border:1px solid var(--hairline)}
+.generate-sheet .p0-params>summary{display:flex;align-items:center;gap:10px;min-height:48px;padding:0 14px;cursor:pointer;list-style:none}
+.generate-sheet .p0-params>summary::-webkit-details-marker{display:none}
+.generate-sheet .p0-params>summary b{font-size:14px}
+.generate-sheet .p0-params>summary span{flex:1;font-size:13px;color:var(--muted);text-align:right;overflow-wrap:anywhere}
+.generate-sheet .p0-params>div{padding:0 14px 14px}
+.generate-sheet .p0-check{display:flex;align-items:center;gap:10px;min-height:44px;margin-top:12px;font-size:14px}
+.generate-sheet .p0-check input{width:18px;height:18px;accent-color:var(--accent-fill)}
+.generate-sheet .foot>button{width:100%;height:52px;border-radius:14px;font-size:16px}
+.generate-sheet .foot p{font-size:12.5px;color:var(--muted);text-align:center;margin-top:10px}
+.generate-sheet .quality-consent{overflow-wrap:anywhere;line-height:1.6}
+.generate-sheet .quality-consent input{flex:none}
+.generate-sheet .body p{overflow-wrap:anywhere}
+@media(max-width:767px){.generate-sheet.ts-sheet.sheet[open]{height:calc(100vh - 60px)}}
+
+:where(html[data-site-style="reading-room"]) .generate-sheet .p0-params {border-radius:8px;background:var(--ground)}
+:where(html[data-site-style="reading-room"]) .generate-sheet .p0-params[open]>summary {border-bottom:1px solid var(--hairline)}
+:where(html[data-site-style="reading-room"]) .generate-sheet .p0-search {margin-bottom:12px}
+:where(html[data-site-style="reading-room"]) .generate-sheet .p0-params>summary:hover {color:var(--accent)}
+:where(html[data-site-style="reading-room"]) .voice-browser .voice-browser-languages button {border-radius:6px}
+:where(html[data-site-style="reading-room"]) .voice-browser .voice-browser-languages button:hover {background:var(--hover)}
+.generate-sheet .voice-source{margin-top:18px}
+.generate-sheet .voice-source legend{margin-bottom:8px}
+.generate-sheet .voice-source .p0-select{display:block;width:100%;min-width:0;margin-top:8px;text-overflow:ellipsis}
+.generate-sheet .voice-source .p0-help{margin:10px 0 0;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+
+.generate-sheet .tts-planner .p0-select,
+.generate-sheet .tts-planner textarea.p0-input{display:block;width:100%;min-width:0;margin-top:8px;font-weight:400}
+.generate-sheet .tts-planner textarea.p0-input{height:auto;min-height:94px;padding:10px 12px;line-height:1.6;resize:vertical}
+.generate-sheet .tts-planner .p0-help{margin:8px 0;color:var(--muted);font-size:13px;line-height:1.6}
+.generate-sheet .tts-planner summary{cursor:pointer;padding-block:10px;font-size:14px}
+.generate-sheet .tts-planner details .p0-label{margin-top:2px}

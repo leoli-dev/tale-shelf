@@ -1,0 +1,80 @@
+.queue-page > .p0-banner { margin-bottom: 12px; overflow-wrap: anywhere; }
+
+.p0-jobs { list-style: none; margin: 0; padding: 0; }
+
+:where(html[data-site-style="reading-room"]) .queue-page .p0-jobs {background:var(--ground);}
+
+:where(html[data-site-style="reading-room"]) .p0-main.library:has(.queue-page) { max-width:1100px; width:100%; }
+
+:where(html[data-site-style="reading-room"]) .queue-page .queue-help { font-weight:400; }
+
+:where(html[data-site-style="reading-room"]) .queue-page .queue-description {font-size:13.5px;color:var(--muted);margin:0 0 16px}
+:where(html[data-site-style="reading-room"]) .queue-page .queue-empty {padding:48px 16px;text-align:center;color:var(--muted);font-size:14px;line-height:1.8}
+:where(html[data-site-style="reading-room"]) .queue-page .queue-empty b {display:block;color:var(--ink);font-size:16px;margin-bottom:4px}
+:where(html[data-site-style="reading-room"]) .queue-page > .p0-jobs:has(> .p0-job) {margin-top:18px;border-radius:16px;border:1px solid var(--panel-border);background:var(--panel-surface);backdrop-filter:var(--panel-filter);overflow:hidden;padding:0}
+
+:where(html[data-site-style="reading-room"]) .queue-page .queue-help {font-size:12.5px;color:var(--muted)}
+:where(html[data-site-style="reading-room"]) .queue-page {container-type:inline-size}
+
+/* Bound dark row contrast while retaining the governed panel tint. */
+:root:where(html[data-site-style="reading-room"])[data-theme="dark"] .queue-page > .p0-jobs:has(> .p0-job){background-color:var(--ground);background-image:linear-gradient(var(--panel-surface),var(--panel-surface))}
+
+:where(html[data-site-style="reading-room"]) .queue-page .p0-job {border-radius:0;padding-block:16px}
+
+:where(html[data-site-style="reading-room"]) .queue-page .queue-empty b {font:700 20px/1.6 var(--serif);margin-bottom:10px}
+:where(html[data-site-style="reading-room"]) .queue-page .queue-empty a {display:inline-flex;align-items:center;min-height:44px;margin-top:12px}
+
+:where(html[data-site-style="orbit-glass"]) .queue-page .queue-help { font-weight:400; }
+
+:where(html[data-site-style="orbit-glass"]) .queue-page .queue-description {font-size:13.5px;color:var(--muted);margin:0 0 16px}
+:where(html[data-site-style="orbit-glass"]) .queue-page .queue-empty {padding:48px 16px;text-align:center;color:var(--muted);font-size:14px;line-height:1.8}
+:where(html[data-site-style="orbit-glass"]) .queue-page .queue-empty b {display:block;color:var(--ink);font-size:16px;margin-bottom:4px}
+:where(html[data-site-style="orbit-glass"]) .p0-main.library:has(.queue-page) {max-width:1100px}
+:where(html[data-site-style="orbit-glass"]) .queue-page > .p0-jobs:has(> .p0-job) {margin-top:18px;border-radius:16px;border:1px solid var(--panel-border);background:var(--panel-surface);backdrop-filter:var(--panel-filter);overflow:hidden;padding:0}
+
+:where(html[data-site-style="orbit-glass"]) .queue-page .queue-help {font-size:12.5px;color:var(--muted)}
+:where(html[data-site-style="orbit-glass"]) .queue-page {container-type:inline-size}
+
+/* Bound dark row contrast while retaining the governed panel tint. */
+:root:where(html[data-site-style="orbit-glass"])[data-theme="dark"] .queue-page > .p0-jobs:has(> .p0-job){background-color:var(--ground);background-image:linear-gradient(var(--panel-surface),var(--panel-surface))}
+:where(html[data-site-style="orbit-glass"]) .queue-page .queue-history-group,:where(html[data-site-style="orbit-glass"]) .queue-page .bt-batch,:where(html[data-site-style="orbit-glass"]) .queue-page>.p0-jobs:has(>.p0-job) {
+  border-radius:var(--radius); box-shadow:inset 0 1px var(--rim);
+}
+:where(html[data-site-style="orbit-glass"]) .queue-page .queue-history-group>header { background:var(--hover); padding:16px; }
+:where(html[data-site-style="orbit-glass"]) .queue-page .queue-history-group .p0-jobs { background:none; }
+:where(html[data-site-style="orbit-glass"]) .queue-page .p0-job:last-child { border:0; }
+:where(html[data-site-style="orbit-glass"]) .queue-page .queue-empty { padding-block:24px; }
+:where(html[data-site-style="orbit-glass"]) .queue-page .queue-empty b { font-size:20px; font-weight:550; margin-bottom:10px; }
+:where(html[data-site-style="orbit-glass"]) .queue-page .queue-empty a { display:inline-flex; align-items:center; min-height:44px; margin-top:8px; }
+:where(html[data-site-style="orbit-glass"]) .queue-page .p0-small {border-radius:20px}
+
+/* Mixed queues already have a shared panel around the list. */
+.queue-page > .bt-batches:has(> .p0-job) { gap: 0; }
+.queue-page > .bt-batches:has(> .p0-job) > .bt-batch {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+.queue-page > .bt-batches:has(> .p0-job) > .bt-batch:not(:has(.p0-handle[aria-pressed="true"])) { background: transparent; }
+.queue-page > .bt-batches:has(> .p0-job) > li + :is(.p0-job, .bt-batch) { border-top: 1px solid var(--hairline); }
+.queue-page .p0-qhead {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:6px 20px;
+  margin-top:16px;
+  font-size:12.5px;
+  color:var(--muted);
+  font-variant-numeric:tabular-nums;
+}
+.queue-page .p0-qhead .p0-chip {
+  max-width:100%;
+  background:none;
+  border:0;
+  padding:0;
+  font-size:inherit;
+  white-space:normal;
+  overflow-wrap:anywhere;
+}
+.queue-page .p0-qhead .p0-chip::before {flex:none;width:6px;height:6px}

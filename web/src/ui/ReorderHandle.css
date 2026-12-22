@@ -1,0 +1,1 @@
+.p0-handle { display: grid; place-items: center; width: 44px; height: 44px; border: 0; background: transparent; color: var(--muted); cursor: grab; border-radius: 10px; touch-action: none; }

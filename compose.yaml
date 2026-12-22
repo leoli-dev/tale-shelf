@@ -1,0 +1,82 @@
+services:
+  init-volumes:
+    image: ${COMPOSE_PROJECT_NAME:-taleshelf}-app:local
+    user: root
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["mkdir -p /data/media/tmp /data/backups/tmp && chown 10001:10001 /data/state /data/media /data/media/tmp /data/backups /data/backups/tmp"]
+    volumes: ["state:/data/state", "media:/data/media", "backups:/data/backups"]
+    restart: "no"
+  migrate:
+    image: ${COMPOSE_PROJECT_NAME:-taleshelf}-app:local
+    build:
+      context: .
+      target: runtime
+    command: ["migrate"]
+    init: true
+    volumes: ["state:/data/state"]
+    depends_on:
+      init-volumes: {condition: service_completed_successfully}
+    restart: "no"
+  api:
+    image: ${COMPOSE_PROJECT_NAME:-taleshelf}-app:local
+    command: ["serve"]
+    environment:
+      TALESHELF_ORIGIN: ${TALESHELF_ORIGIN:-https://localhost:8443}
+      TALESHELF_STT_ALLOW_DOCKER_HOST: ${TALESHELF_STT_ALLOW_DOCKER_HOST:-0}
+      TALESHELF_ENABLE_FAKE_TTS: ${TALESHELF_ENABLE_FAKE_TTS:-0}
+      TALESHELF_TTS_ALLOW_HTTP_HOSTS: ${TALESHELF_TTS_ALLOW_HTTP_HOSTS:-}
+      TALESHELF_MASTER_KEYRING_PATH: ${TALESHELF_MASTER_KEYRING_PATH:-/run/secrets/taleshelf_master_keys}
+    init: true
+    stop_grace_period: 30s
+    restart: unless-stopped
+    volumes: ["state:/data/state", "media:/data/media", "backups:/data/backups"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "taleshelf", "health", "api"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+  worker:
+    image: ${COMPOSE_PROJECT_NAME:-taleshelf}-app:local
+    command: ["worker"]
+    environment:
+      TALESHELF_WORKER_SLOTS: ${TALESHELF_WORKER_SLOTS:-2}
+      TALESHELF_TTS_WINDOW: ${TALESHELF_TTS_WINDOW:-2}
+      TALESHELF_TTS_LOCAL_SOURCE: ${TALESHELF_TTS_LOCAL_SOURCE:-}
+      TALESHELF_TTS_TIMINGS: ${TALESHELF_TTS_TIMINGS:-0}
+      TALESHELF_STT_ALLOW_DOCKER_HOST: ${TALESHELF_STT_ALLOW_DOCKER_HOST:-0}
+      TALESHELF_ENABLE_FAKE_TTS: ${TALESHELF_ENABLE_FAKE_TTS:-0}
+      TALESHELF_TTS_ALLOW_HTTP_HOSTS: ${TALESHELF_TTS_ALLOW_HTTP_HOSTS:-}
+      TALESHELF_MASTER_KEYRING_PATH: ${TALESHELF_MASTER_KEYRING_PATH:-/run/secrets/taleshelf_master_keys}
+    init: true
+    stop_grace_period: 30s
+    restart: unless-stopped
+    volumes: ["state:/data/state", "media:/data/media", "backups:/data/backups"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "taleshelf", "health", "worker"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+  gateway:
+    image: ${COMPOSE_PROJECT_NAME:-taleshelf}-gateway:local
+    build:
+      context: .
+      target: gateway
+    restart: unless-stopped
+    ports: ["${TALESHELF_BIND_ADDRESS:-127.0.0.1}:${TALESHELF_HTTPS_PORT:-8443}:443"]
+    environment:
+      TALESHELF_HOST: ${TALESHELF_HOST:-localhost}
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      api: {condition: service_healthy}
+volumes:
+  state:
+  media:
+  backups:
+  caddy-data:
+  caddy-config:

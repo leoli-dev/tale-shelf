@@ -1,0 +1,424 @@
+:root {
+  --sidebar-width: 232px;
+  --reader-panel-width: 304px;
+  --header-size: 68px;
+}
+@media (min-width: 768px) and (max-width: 1023px) {
+  :root { --sidebar-width: 196px; }
+}
+.p0-header { flex: none; }
+.header-menu-slot { display: contents; }
+.p0-column > .import-status:not(:empty),
+.p0-column > .account-denial { margin: 12px 20px; }
+
+/* Short reads finish before a loading message is needed. */
+.route-loading { animation: show-loading 0s 160ms backwards; }
+@keyframes show-loading { from { opacity: 0; } }
+
+:where(html[data-site-style="reading-room"]) .p0-app {
+  position: relative;
+  display: flex;
+  min-height: 100dvh;
+  overflow: clip;
+}
+:where(html[data-site-style="reading-room"]) .p0-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+:where(html[data-site-style="reading-room"]) .p0-nav a {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 40px;
+  padding: 0 10px;
+  border-radius: 9px;
+  color: var(--ink-2);
+  font-size: 14px;
+  font-weight: 500;
+}
+:where(html[data-site-style="reading-room"]) .p0-nav a .ui-icon {
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+}
+:where(html[data-site-style="reading-room"]) .p0-nav a[aria-current='page'] .ui-icon {
+  color: var(--accent);
+}
+:where(html[data-site-style="reading-room"]) .p0-nav .count {
+  margin-left: auto;
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--ground));
+  color: var(--accent-soft);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+}
+:root:where(html[data-site-style="reading-room"])[data-theme='dark'] .p0-nav .count {
+  background: color-mix(in srgb, var(--accent) 16%, var(--ground));
+}
+:root:where(html[data-site-style="reading-room"]):not([data-theme='dark']) .p0-nav .count {
+  color: color-mix(in srgb, var(--accent-soft) 70%, var(--ink));
+}
+:where(html[data-site-style="reading-room"]) .p0-nav h2 {
+  margin: 14px 10px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+:where(html[data-site-style="reading-room"]) .p0-account {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 8px 0;
+  border-top: 1px solid var(--hairline);
+  font-size: 14px;
+}
+:where(html[data-site-style="reading-room"]) .p0-avatar {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--hover);
+  font-size: 13px;
+}
+:where(html[data-site-style="reading-room"]) .p0-column {
+  flex: 999 1 520px;
+  min-width: 0;
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+}
+:where(html[data-site-style="reading-room"]) .p0-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--header-size);
+  padding: 8px clamp(20px, 3vw, 54px);
+  background: var(--header-surface);
+  backdrop-filter: var(--header-filter);
+  border-bottom: 1px solid var(--hairline);
+}
+:where(html[data-site-style="reading-room"]) .p0-main {
+  width: 100%;
+  margin: 0 auto;
+  padding: 36px clamp(24px, 3vw, 54px) 150px;
+}
+:where(html[data-site-style="reading-room"]) .p0-main.library {
+  max-width: 920px;
+}
+:where(html[data-site-style="reading-room"]) .p0-main.admin {
+  max-width: 1040px;
+}
+:where(html[data-site-style="reading-room"]) .p0-mobile-only {
+  display: none;
+}
+@media (max-width: 767px) {
+  :where(html[data-site-style="reading-room"]) .p0-desktop-only {
+    display: none;
+  }
+  :where(html[data-site-style="reading-room"]) .p0-sidebar {
+    display: none;
+  }
+  :where(html[data-site-style="reading-room"]) .p0-main {
+    padding: 18px 16px;
+  }
+  :where(html[data-site-style="reading-room"]) .p0-mobile-only {
+    display: block;
+  }
+}
+@media(max-width:767px) {
+  .p0-app .p0-header .detail-trigger {
+    display:grid; place-items:center; flex:none; width:44px; height:44px;
+    border:0; background:transparent; color:var(--ink); cursor:pointer; border-radius:10px;
+  }
+  :where(html[data-site-style="reading-room"]) .p0-app .ts-sheet.detail-sheet {
+    inset:var(--shell-header-height) 8px auto auto; margin:0;
+    width:min(300px, calc(100vw - 16px)); border-radius:12px;
+    max-height:calc(100dvh - var(--shell-header-height) - 12px); overflow:auto;
+  }
+}
+:where(html[data-site-style="reading-room"]) .brand {
+  display: flex;
+  align-items: center;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+:where(html[data-site-style="reading-room"]) .admin-header-actions {
+  display: flex;
+}
+
+:where(html[data-site-style="reading-room"]) .p0-header .admin-header-actions {
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  min-width: 0;
+}
+:where(html[data-site-style="reading-room"]) .p0-main {
+  padding-bottom: 150px;
+}
+@media (max-width: 767px) {
+  :where(html[data-site-style="reading-room"]) .p0-header :is(a, button, summary):focus-visible {
+    outline-offset: 1px;
+  }
+}
+
+:where(html[data-site-style="reading-room"]) .brand {
+  gap: 11px;
+  letter-spacing: 0.08em;
+}
+:where(html[data-site-style="reading-room"]) .brand img {
+  width: 38px;
+  height: 38px;
+  border-radius: 0;
+}
+:where(html[data-site-style="reading-room"]) .brand-type {
+  display: grid;
+  gap: 4px;
+  font: 700 20px/1.1 var(--serif);
+}
+:where(html[data-site-style="reading-room"]) .brand small {
+  display: block;
+  font:
+    500 12px/1 Georgia,
+    serif;
+  letter-spacing: 0.09em;
+  color: var(--muted);
+}
+
+:where(html[data-site-style="reading-room"]) .app-sidebar .p0-nav {
+  gap: 4px;
+}
+:where(html[data-site-style="reading-room"]) .app-sidebar .p0-nav h2 {
+  letter-spacing: 0.09em;
+  font-size: 12px;
+  font-weight: 500;
+  padding-left: 4px;
+  margin: 24px 10px 10px;
+}
+:where(html[data-site-style="reading-room"]) .app-sidebar .app-sidebar-link:first-child h2 {
+  margin-top: 0;
+}
+:where(html[data-site-style="reading-room"]) .app-sidebar .p0-nav a {
+  padding: 0 14px;
+  gap: 13px;
+  border-radius: 7px;
+  min-height: 43px;
+}
+:where(html[data-site-style="reading-room"]) .app-sidebar .p0-nav a:hover {
+  background: var(--hover);
+}
+:where(html[data-site-style="reading-room"]) .app-sidebar .p0-nav a[aria-current] {
+  background: var(--surface);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: 0 1px 4px var(--hairline);
+}
+:where(html[data-site-style="reading-room"]) .app-sidebar .p0-nav a[aria-current]::after {
+  content: '';
+  width: 5px;
+  height: 5px;
+  background: currentColor;
+  border-radius: 50%;
+  margin-left: auto;
+}
+:where(html[data-site-style="reading-room"]) .app-sidebar .p0-nav a:has(.count)::after {
+  display: none;
+}
+:where(html[data-site-style="reading-room"]) .app-sidebar .p0-avatar {
+  background: var(--ink);
+  color: var(--ground);
+  font:
+    16px Georgia,
+    serif;
+  text-transform: uppercase;
+  margin-right: 5px;
+}
+:where(html[data-site-style="reading-room"]) .app-sidebar .p0-account {
+  padding: 15px 0 0 6px;
+}
+:where(html[data-site-style="reading-room"]) .app-sidebar .p0-account .ts-icon {
+  color: var(--muted);
+}
+:where(html[data-site-style="reading-room"]) .app-sidebar .p0-account .ts-icon:hover {
+  color: var(--ink);
+}
+:where(html[data-site-style="reading-room"]) .p0-header .crumbs {
+  padding-left: 0;
+}
+:where(html[data-site-style="reading-room"]) .p0-header .crumbs li:first-child > * {
+  padding-left: 0;
+}
+:where(html[data-site-style="reading-room"]) .p0-app:not(.reader-shell, .book-shell) .crumbs [aria-current] {
+  font: 700 22px/1.4 var(--serif);
+  letter-spacing: 0.04em;
+}
+
+:where(html[data-site-style="reading-room"]) .p0-header :is(.library-add nav, .crumbs-overflow nav) {
+  margin-top: 6px;
+  box-shadow: 0 12px 32px var(--shadow);
+}
+@media (min-width: 768px) and (max-width: 1023px) {
+  :where(html[data-site-style="reading-room"]) .app-sidebar .p0-account {
+    gap: 0;
+  }
+  .p0-app .p0-header {
+    padding-inline: 12px;
+  }
+}
+@media (max-width: 767px) {
+  :where(html[data-site-style="reading-room"]) .p0-app:not(.reader-shell, .book-shell) .crumbs [aria-current] {
+    font-size: 19px;
+    padding-left: 8px;
+  }
+  :where(html[data-site-style="reading-room"]) .p0-main {
+    padding: 22px 16px 160px;
+  }
+  :where(html[data-site-style="reading-room"]) .p0-header:has(.library-toolbar.searching) > .breadcrumb-bar {
+    visibility: hidden;
+  }
+}
+
+/* Quiet, page-specific illustrations for empty collections. */
+:where(html[data-site-style="reading-room"]) .trash-empty-actions {
+  justify-content: center;
+}
+:where(html[data-site-style="reading-room"]) .p0-main :is(.bookmarks-empty, .trash-empty-page, .not-found) {
+  text-align: center;
+  margin: 4vh auto 0;
+}
+:where(html[data-site-style="reading-room"]) .p0-main :is(.bookmarks-empty, .trash-empty-page, .not-found) h1 {
+  font: 700 clamp(22px, 2.4vw, 26px)/1.45 var(--serif);
+  letter-spacing: 0.03em;
+  margin: 12px 0;
+}
+:where(html[data-site-style="reading-room"]) .p0-main .trash-empty-page .trash-heading {
+  justify-content: center;
+  margin: 0;
+}
+:where(html[data-site-style="reading-room"]) .p0-main :is(.bookmarks-empty .bookmarks-card, .trash-empty-page .trash-card, .not-found-card) {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 15px;
+}
+:where(html[data-site-style="reading-room"]) .p0-main :is(.bookmarks-empty-actions, .trash-empty-actions, .rv-empty-actions) {
+  margin-top: 24px;
+}
+:where(html[data-site-style="reading-room"]) .p0-main .voices-empty .rv-card,
+:where(html[data-site-style="reading-room"]) .p0-main .queue-empty {
+  text-align: center;
+  padding: clamp(26px, 5vw, 64px) 20px;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: var(--surface);
+}
+:where(html[data-site-style="reading-room"]) :where(.bookmarks-empty, .trash-empty-page, .not-found, .voices-empty .rv-card, .queue-empty)::before {
+  content: '';
+  display: block;
+  width: 92px;
+  height: 112px;
+  margin: 0 auto 22px;
+  border-radius: 48px 48px 3px 3px;
+  background: url(/brand/cover-river.webp) center / cover;
+}
+:where(html[data-site-style="reading-room"]) .trash-empty-page::before {
+  background-image: url(/brand/cover-reeds.webp);
+}
+:where(html[data-site-style="reading-room"]) .not-found::before {
+  background-image: url(/brand/cover-courtyard.webp);
+}
+:where(html[data-site-style="reading-room"]) .voices-empty .rv-card::before {
+  background-image: url(/brand/cover-moon.webp);
+}
+:where(html[data-site-style="reading-room"]) .queue-empty::before {
+  width: 140px;
+  height: 46px;
+  border-radius: 0;
+  background: repeating-linear-gradient(90deg, var(--accent) 0 3px, transparent 3px 7px);
+  clip-path: polygon(
+    0 46%,
+    10% 31%,
+    20% 42%,
+    30% 5%,
+    40% 30%,
+    50% 0,
+    60% 44%,
+    70% 18%,
+    80% 37%,
+    90% 28%,
+    100% 46%,
+    100% 54%,
+    90% 72%,
+    80% 63%,
+    70% 82%,
+    60% 56%,
+    50% 100%,
+    40% 70%,
+    30% 95%,
+    20% 58%,
+    10% 69%,
+    0 54%
+  );
+}
+
+:where(html[data-site-style="orbit-glass"]) .p0-app { display:flex; min-height:100dvh; overflow:clip; }
+:where(html[data-site-style="orbit-glass"]) .p0-column { flex:1; min-width:0; display:flex; flex-direction:column; }
+:where(html[data-site-style="orbit-glass"]) .p0-header {
+  position:sticky; top:0; z-index:10; display:flex; align-items:center;
+  gap:8px; min-height:var(--header-size); padding:8px 32px;
+  background:var(--header-surface); backdrop-filter:var(--header-filter);
+}
+:where(html[data-site-style="orbit-glass"]) .p0-header .admin-header-actions { display:flex; align-items:center; min-width:0; }
+:where(html[data-site-style="orbit-glass"]) .p0-header .admin-header-actions:not(.section-header) { gap:8px; }
+:where(html[data-site-style="orbit-glass"]) .p0-header .grow { flex:1; }
+:where(html[data-site-style="orbit-glass"]) .p0-main { width:100%; margin:0 auto; padding:26px 32px 150px; max-width:1000px; }
+:where(html[data-site-style="orbit-glass"]) .p0-main.admin,:where(html[data-site-style="orbit-glass"]) .p0-main:has(.queue-page) { max-width:1100px; }
+:where(html[data-site-style="orbit-glass"]) .p0-mobile-only { display:none; }
+:where(html[data-site-style="orbit-glass"]) .brand { display:inline-flex; align-items:center; gap:11px; color:var(--ink); font:600 20px/1 var(--sans); letter-spacing:.05em; }
+:where(html[data-site-style="orbit-glass"]) .brand-mark { width:35px; height:35px; color:var(--ink); filter:drop-shadow(0 0 9px var(--accent-tint)); }
+@media(max-width:767px) {
+  :where(html[data-site-style="orbit-glass"]) .p0-desktop-only {display:none}
+  :where(html[data-site-style="orbit-glass"]) .p0-mobile-only {display:block}
+  :where(html[data-site-style="orbit-glass"]) .p0-header { min-height:calc(56px + env(safe-area-inset-top)); padding:calc(6px + env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 6px max(12px, env(safe-area-inset-left)); gap:4px; }
+  :where(html[data-site-style="orbit-glass"]) .p0-main { padding:16px 18px 150px; }
+  :where(html[data-site-style="orbit-glass"]) .p0-header :is(a,button,summary):focus-visible { outline-offset:1px; }
+}
+
+/* The measured clearance includes the offset below the minimized player. */
+:where(html[data-site-style="orbit-glass"]) .p0-app {position:relative;isolation:isolate}
+:where(html[data-site-style="orbit-glass"]) .p0-app>.p0-ambient { z-index:-1; }
+:where(html[data-site-style="orbit-glass"]) .p0-main :is(.bt-selbar,.p0-savebar) {
+  margin:24px 0 0; padding:12px 16px; border-radius:24px;
+  border:1px solid var(--panel-border); background:var(--sheet-surface);
+  backdrop-filter:var(--player-filter); box-shadow:var(--lens);
+}
+@media(max-width:767px) {
+  :where(html[data-site-style="orbit-glass"]) .p0-main :is(.bt-selbar,.p0-savebar) { padding:12px; gap:8px; }
+  :where(html[data-site-style="orbit-glass"]) .p0-main :is(.bt-selbar,.p0-savebar) .ts-button { padding-inline:10px; }
+}
+
+/* Keep the sticky bar in the flow. Its bottom inset must also be available
+   as scrollable space after the last row, even with the dock minimized. */
+html:has(.bt-selbar, .p0-savebar) {
+  --action-inset: calc(max(var(--dock-clearance, 0px), var(--nav-height, 0px)) + 10px);
+  scroll-padding-bottom: calc(var(--action-inset) + 82px);
+}
+.p0-app .p0-main:has(.bt-selbar, .p0-savebar) {
+  padding-bottom: calc(var(--action-inset) + 12px);
+}
+@media (max-width: 767px) {
+  html:has(.bt-selbar, .p0-savebar) {
+    /* The summary wraps above the buttons. */
+    scroll-padding-bottom: calc(var(--action-inset) + 144px);
+  }
+}

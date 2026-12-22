@@ -1,0 +1,65 @@
+.voices-page{max-width:960px;margin:0 auto}
+.rv-header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:20px}
+.rv-header h1{font-size:32px;margin:2px 0 10px}
+.rv-context{color:var(--muted);font-size:14px;margin:0}
+.rv-description{margin:0;color:var(--muted);font-size:13.5px;line-height:1.65;max-width:60ch}
+.rv-upload-label{margin-left:6px}
+.rv-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px}
+.rv-card{padding:16px 18px;border:1px solid var(--hairline);border-radius:16px;background:var(--surface)}
+.rv-vcard{display:grid;grid-template-columns:44px minmax(0,1fr) auto;align-items:flex-start;gap:14px}
+.rv-vcard.playing{border-color:color-mix(in srgb,var(--accent) 45%,transparent);background:color-mix(in srgb,var(--accent) 7%,var(--surface))}
+.rv-vbody{display:flex;flex-direction:column;gap:6px;min-width:0}
+.rv-vtitle{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.rv-vtitle b{font-size:15px;font-weight:600;color:var(--ink);overflow-wrap:anywhere}
+.rv-vmeta{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.rv-vmeta .rv-warn{color:var(--warn)}
+.rv-vtext{margin:0;font-size:13.5px;color:var(--ink-2);line-height:1.6;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.rv-vtext.missing{color:var(--warn)}
+.rv-vops{display:flex;align-items:center;gap:8px}
+.rv-form{display:flex;flex-direction:column;gap:14px}
+.rv-form label{display:flex;flex-direction:column;gap:6px;font-size:13.5px;color:var(--ink-2)}
+.rv-form input:not([type=file]),.rv-form select,.rv-form textarea{display:block;width:100%;min-height:44px;padding:10px 12px;background:var(--surface);color:var(--ink);border:1px solid var(--hairline);border-radius:10px;font:inherit}
+.rv-form textarea{min-height:100px;resize:vertical;line-height:1.6}
+.rv-form-error{margin:0;font-size:12.5px;color:var(--danger);line-height:1.6}
+.rv-file{position:relative;display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:16px;border:1px dashed var(--control-border);border-radius:12px}
+.rv-file-input{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.rv-file-name{flex:1;min-width:0;font-size:13.5px;color:var(--ink-2);overflow-wrap:anywhere}
+.rv-muted{margin:0;font-size:12.5px;color:var(--muted);line-height:1.6}
+.rv-form-actions{display:flex;gap:8px;flex-wrap:wrap}
+.rv-transcript-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.rv-transcript-head label{flex-direction:row;align-items:center}
+.rv-draft-note{margin:0;padding:10px 12px;border-radius:10px;background:var(--accent-tint);color:var(--accent);font-size:12.5px;line-height:1.6}
+.rv-draft-error{margin:0;font-size:12.5px;color:var(--danger);line-height:1.6}
+.rv-empty-actions{margin-top:15px}
+.voices-empty h1{line-height:1.6;letter-spacing:-.04em}
+.voices-empty .rv-card>p{color:var(--muted);margin:0 0 10px}
+@media(max-width:767px){
+ .voices-page h1{font-size:26px}
+ .rv-header{flex-direction:row;align-items:center}
+ .rv-upload-label{display:none}
+ .rv-header .ts-button{width:44px;height:44px;border-radius:50%;padding:0;justify-content:center}
+ .rv-vcard{grid-template-columns:44px minmax(0,1fr);padding:14px;gap:10px 12px}
+ .rv-vops{grid-column:2;justify-content:flex-start;flex-wrap:wrap}
+ .rv-card{padding:14px}
+}
+
+:where(html[data-site-style="reading-room"]) .rv-header>.ts-button{flex:none}
+:where(html[data-site-style="reading-room"]) .rv-list .rv-vcard {padding-block:20px}
+:where(html[data-site-style="reading-room"]) .rv-vcard .rv-vtitle b{font:700 18px/1.5 var(--serif)}
+:where(html[data-site-style="reading-room"]) .rv-form .rv-file{background:var(--ground);padding:20px;border-radius:8px}
+:where(html[data-site-style="reading-room"]) .rv-form .rv-file:focus-within {border-color:var(--accent)}
+:where(html[data-site-style="reading-room"]) .voices-empty .rv-card h2{font:700 22px/1.5 var(--serif);margin-bottom:12px}
+:where(html[data-site-style="reading-room"]) .voices-empty .rv-card p {max-width:52ch;margin-inline:auto}
+
+:where(html[data-site-style="orbit-glass"]) .voices-page .rv-header { align-items:center; margin-bottom:24px; }
+:where(html[data-site-style="orbit-glass"]) .rv-header>.ts-button { flex:none; }
+:where(html[data-site-style="orbit-glass"]) .voices-page .rv-card { border:1px solid var(--panel-border); background:var(--panel-surface); backdrop-filter:var(--panel-filter); border-radius:var(--radius); }
+:where(html[data-site-style="orbit-glass"]) .voices-empty>.rv-card { text-align:center; padding:24px 24px 36px; }
+:where(html[data-site-style="orbit-glass"]) .voices-empty>.rv-card p { max-width:33em; margin:8px auto; text-wrap:pretty; }
+:where(html[data-site-style="orbit-glass"]) .voices-empty .rv-empty-actions { display:flex; justify-content:center; margin-top:24px; }
+:where(html[data-site-style="orbit-glass"]) .rv-card.playing { box-shadow:inset 0 0 0 1px var(--accent); }
+:where(html[data-site-style="orbit-glass"]) .rv-form .rv-file { padding:22px 16px; border-radius:20px; background:var(--hover); border:1px dashed var(--control-border); }
+@media(max-width:767px) {
+  :where(html[data-site-style="orbit-glass"]) .voices-page .rv-header {align-items:start}
+  :where(html[data-site-style="orbit-glass"]) .voices-empty>.rv-card { padding:12px 18px 26px; font-size:14px; }
+}

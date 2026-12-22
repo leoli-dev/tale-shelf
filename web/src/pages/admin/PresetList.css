@@ -1,0 +1,20 @@
+.preset-list-models { list-style:none; margin:14px 0 0; padding:0; display:flex; flex-direction:column; gap:10px; }
+.preset-list .provider-card-heading > div { min-width:min(240px,100%); }
+.preset-list-model { border:1px solid var(--hairline); border-radius:14px; overflow:hidden; }
+.preset-list-model > header { display:flex; align-items:center; gap:12px; min-height:56px; padding:6px 12px 6px 14px; }
+.preset-list-model > header .name { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; overflow-wrap:anywhere; }
+.preset-list-model > header b { font-size:15px; font-weight:600; }
+.preset-list-model > header small { font-size:12.5px; color:var(--muted); }
+.preset-list-model.off > header b { color:var(--ink-2); font-weight:500; }
+.preset-list-presets { list-style:none; margin:0; padding:0 8px 8px; border-top:1px solid var(--hairline); }
+.preset-list-row { display:grid; grid-template-columns:44px minmax(0,1.2fr) minmax(0,1.4fr) 44px 44px; align-items:center; gap:10px; min-height:58px; padding:4px 6px; border-bottom:1px solid var(--hairline); }
+.preset-list-row:last-child { border-bottom:0; }
+.preset-list-row .n { display:flex; flex-direction:column; gap:2px; min-width:0; overflow-wrap:anywhere; }
+.preset-list-row .n b { font-size:14.5px; font-weight:600; }
+.preset-list-row .n small,.preset-list-row .cfg { font-size:12.5px; color:var(--muted); overflow-wrap:anywhere; }
+.preset-list-row .cfg b { color:var(--ink-2); font-weight:500; }
+.preset-list-row.disabled .n b { color:var(--muted); }
+.preset-list-legend { display:flex; flex-wrap:wrap; gap:6px 16px; margin-top:8px; font-size:12.5px; color:var(--muted); }
+.preset-list-legend .provider-edit { min-width:44px; min-height:44px; padding:0 8px; }
+.preset-list-model > header > .ts-button { min-height:44px; min-width:44px; }
+@media(max-width:767px){.preset-list-row{grid-template-columns:44px minmax(0,1fr) 44px}.preset-list-row .cfg{grid-column:2 / 3;grid-row:2;margin-top:-8px}.preset-list-row .p0-demo{grid-column:3;grid-row:1}.preset-list-row .more{grid-column:3;grid-row:2}.preset-list-model>header>.ts-button{flex:none;max-width:55%;white-space:normal}}

@@ -1,0 +1,7 @@
+.p0-opt { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 12px; margin-top: 14px; }
+.p0-opt label { font-size: 14px; }
+.p0-opt .ts-scrubber, .p0-opt .p0-select { grid-column: 1 / -1; }
+.tts-options .ts-scrubber { color: var(--ink); }
+.p0-opt .tts-option-number { width: 80px; height: 44px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.p0-opt > .p0-input:not(.tts-option-number),.p0-opt > .p0-help { grid-column: 1 / -1; }
+.tts-field-error { color: var(--warn); }

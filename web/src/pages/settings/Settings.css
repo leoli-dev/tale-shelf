@@ -1,0 +1,19 @@
+.p0-main.library:has(.reading-settings-page){max-width:1040px;padding:28px 32px 150px}
+.reading-settings-page>.account-card{padding:22px 24px;background:var(--panel-surface);backdrop-filter:var(--panel-filter)}
+.reading-settings-page>.account-card:not(:has(form)){font:15px/1.6 var(--sans)}
+.reading-settings-page>.account-card h2{font-size:16px;margin:0 0 4px}
+.reading-settings-page>.account-card>p{font-size:13px;line-height:1.6;margin:0 0 14px}
+.reading-settings-page .reader-settings{margin-top:14px}
+.reading-settings-page .reader-settings-controls p{line-height:1.6}
+.reading-settings-page>.account-card>.ts-button{min-height:44px;margin-top:4px;border-radius:10px}
+@media(max-width:767px){.p0-main.library:has(.reading-settings-page){padding:18px 16px 48px}.reading-settings-page>.account-card{padding:22px 24px}}
+
+:where(html[data-site-style="reading-room"]) .reading-settings-page .reader-settings-preview {background:var(--paper);border-radius:5px;box-shadow:inset 5px 0 var(--hairline),0 6px 18px -6px var(--shadow)}
+:where(html[data-site-style="reading-room"]) .reading-settings-page .reader-settings-preview header {padding-bottom:12px;border-bottom:1px solid var(--hairline);flex-wrap:wrap}
+:where(html[data-site-style="reading-room"]) .reader-settings .ts-segmented label {flex:1}
+:where(html[data-site-style="reading-room"]) .reader-settings .ts-segmented label>span {width:100%}
+:where(html[data-site-style="reading-room"]) .reading-settings-page .account-card form {max-width:500px}
+@media(max-width:767px){
+ :where(html[data-site-style="reading-room"]) .reading-settings-page>.account-card{padding:18px 14px}
+ :where(html[data-site-style="reading-room"]) .reading-settings-page .reader-settings-field{min-width:0}
+}

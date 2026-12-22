@@ -1,0 +1,51 @@
+.ts-sheet.wide { width: min(560px, calc(100% - 32px)); }
+.ts-sheet.side{left:auto;right:0;top:0;bottom:0;margin:0;width:min(400px,100%);height:100dvh;max-height:100dvh;border-radius:0;transform:none}
+.ts-sheet.sheet[open] { display: flex; flex-direction: column; padding: 0; height: min(760px, calc(100vh - 48px)); }
+.ts-sheet.sheet > header { padding: 20px 20px 4px; }
+.ts-sheet.sheet > .body { flex: 1; min-height: 0; overflow: auto; padding: 0 20px 16px; }
+.ts-sheet.sheet > .foot { margin: 0; padding: 12px 20px 20px; border-top: 1px solid var(--hairline); }
+@media(max-width:767px){.ts-sheet.wide{width:100%}.ts-sheet.sheet{height:calc(100vh - 56px);padding:0}.ts-sheet.sheet>.foot{padding-bottom:calc(20px + env(safe-area-inset-bottom))}}
+
+
+
+:where(html[data-site-style="orbit-glass"]) .ts-sheet[open] {
+  max-height:calc(100dvh - 40px); border-radius:28px; background:var(--sheet-surface);
+  backdrop-filter:var(--player-filter); box-shadow:inset 0 1px var(--rim),0 30px 90px -20px var(--player-shadow);
+  animation:og-sheet-in .36s var(--ease); overscroll-behavior:contain;
+}
+:where(html[data-site-style="orbit-glass"]) .ts-sheet.side[open] { border-radius:26px 0 0 26px; max-height:100dvh; animation-name:og-side-in; }
+:where(html[data-site-style="orbit-glass"]) .ts-sheet::backdrop { backdrop-filter:blur(6px); animation:og-veil-in .26s ease-out; }
+:where(html[data-site-style="orbit-glass"]) .ts-sheet>header { align-items:center; }
+:where(html[data-site-style="orbit-glass"]) .ts-sheet>header>.ts-icon:last-child { background:var(--hover); }
+@keyframes og-sheet-in { from { opacity:0; transform:translateY(18px) scale(.96) } }
+@keyframes og-side-in { from { opacity:0; transform:translateX(56px) } }
+/* Raise the glass edge over stationary controls. Moving the dialog between
+   touchstart and click can put the click outside the original option. */
+@keyframes og-rise {
+  from { clip-path:inset(100% 0 0 round 28px 28px 0 0); opacity:0; }
+  70% { clip-path:inset(0 round 28px 28px 0 0); }
+  to { clip-path:inset(0 round 28px 28px 0 0); opacity:1; }
+}
+@keyframes og-veil-in { from {opacity:0} }
+@media(max-width:767px) {
+  :where(html[data-site-style="orbit-glass"]) .ts-sheet[open]:not(.side,.player-full,.section-workspace) { border-radius:28px 28px 0 0; animation-name:og-rise; }
+  :where(html[data-site-style="orbit-glass"]) .ts-sheet[open]::before { display:none; }
+  :where(html[data-site-style="orbit-glass"]) .ts-sheet[closedby="any"]>header {
+    position:relative; padding-top:16px; user-select:none; touch-action:none; cursor:grab;
+  }
+  :where(html[data-site-style="orbit-glass"]) .ts-sheet[closedby="any"]>header:active {cursor:grabbing}
+  :where(html[data-site-style="orbit-glass"]) .ts-sheet[closedby="any"]>header::before {
+    content:""; position:absolute; inset:4px 0 auto; width:38px; height:4px; margin:auto;
+    background:var(--control-border); opacity:.6; border-radius:3px;
+  }
+}
+:where(html[data-site-style="orbit-glass"]) .ts-sheet.sheet>.foot { background:var(--hover); }
+:where(html[data-site-style="orbit-glass"]) .ts-sheet.sheet>.foot>button.ts-button { border-radius:28px; }
+:where(html[data-site-style="orbit-glass"]) .ts-sheet.sheet[open]>.body { padding-top:12px; }
+:where(html[data-site-style="orbit-glass"]) .ts-sheet>.sheet-heading,:where(html[data-site-style="orbit-glass"]) .ts-sheet>header .sheet-heading {padding-block:6px}
+:where(html[data-site-style="orbit-glass"]) .ts-sheet form .row-end {flex-wrap:wrap}
+@media(max-width:767px) {
+  :where(html[data-site-style="orbit-glass"]) .ts-sheet.sheet[open] {height:calc(100dvh - 56px)}
+  :where(html[data-site-style="orbit-glass"]) .ts-sheet.sheet>header {padding-top:10px}
+  :where(html[data-site-style="orbit-glass"]) .ts-sheet.sheet[open]>.body {padding-top:4px}
+}

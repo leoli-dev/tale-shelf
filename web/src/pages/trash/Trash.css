@@ -1,0 +1,58 @@
+.trash-context{font-size:13px;color:var(--muted);margin-bottom:7px}
+.trash-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:25px}
+.trash-heading h1,.trash-restore-page>h1{font-size:32px}
+.trash-restore-page>h1{margin:7px 0 25px}
+.trash-card{padding:34px;border:1px solid var(--panel-border);border-radius:16px;background:var(--surface);margin-bottom:18px}
+.trash-card>h2{font-size:20px;margin-bottom:12px}
+.trash-card>p{color:var(--muted);margin:15px 0}
+.trash-card ul{list-style:none;padding:0;margin:0}
+.trash-card li{display:flex;align-items:center;gap:16px;padding:17px 0;border-bottom:1px solid var(--hairline)}
+.trash-card li:last-child{border-bottom:0}
+.trash-card .book-cover{width:52px;height:73px;border-radius:6px}
+.trash-info{flex:1;min-width:0}
+.trash-info h3{font:600 19px/1.4 var(--serif)}
+.trash-info small,.trash-selected small{font-size:13px;color:var(--muted)}
+.trash-tools{display:flex;gap:8px;flex-wrap:wrap}
+.trash-selected{display:flex;align-items:center;gap:16px;padding:17px 0;border-bottom:1px solid var(--hairline)}
+.trash-selected h2{font:600 19px/1.4 var(--serif)}
+.trash-card summary{display:inline-flex;align-items:center;min-height:44px;color:var(--accent);cursor:pointer;font-size:14px}
+.trash-card details p{color:var(--muted);font-size:13px}
+.trash-restore-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:15px}
+.trash-confirm-targets{margin-top:12px;font-size:13px;color:var(--muted)}
+@media(max-width:767px){.trash-card{padding:19px}.trash-card li{gap:10px;flex-wrap:wrap}.trash-tools{width:100%;padding-left:52px}.trash-heading{flex-wrap:wrap;margin-bottom:20px}.trash-heading h1,.trash-restore-page>h1{font-size:26px}.trash-restore-page>h1{margin:5px 0 20px}}
+.trash-page{font-size:16px;line-height:1.65}
+.trash-page>.ts-sheet{font-size:15px;line-height:1.6}
+.trash-context{font-size:14px}
+.trash-card summary{font-size:16px;line-height:1.65;padding:9px 0}
+.trash-restore-actions .ts-button{font-size:16px;line-height:1.65;padding:9px 15px}
+@media(max-width:767px){.trash-context{font-size:13px}.trash-selected{gap:10px}.trash-tools{padding-left:62px}}
+.trash-restore-page{padding-top:24px}
+@media(max-width:767px){.trash-restore-page{padding-top:7px}}
+.trash-list-page{padding-top:24px}
+.trash-heading h1{flex:1;letter-spacing:-.04em}
+.trash-empty-page .trash-card>p{margin:0}
+.trash-empty-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:15px}
+.trash-empty-actions .ts-button{font-size:16px;line-height:1.65;padding:9px 16px;border-block:1px solid transparent}
+@media(max-width:767px){.trash-list-page{padding-top:7px}.trash-list-page>.trash-context{margin-bottom:5px}}
+
+:where(html[data-site-style="reading-room"]) .trash-page .trash-heading {justify-content:flex-end}
+:where(html[data-site-style="reading-room"]) .trash-page .trash-heading:has(h1.sr:only-child){margin:0}
+:where(html[data-site-style="reading-room"]) .trash-page .trash-heading button,:where(html[data-site-style="reading-room"]) .trash-tools button:last-child {color:var(--danger)}
+:where(html[data-site-style="reading-room"]) .trash-page .trash-card li {padding-block:20px}
+:where(html[data-site-style="reading-room"]) .trash-page .trash-info {overflow-wrap:anywhere}
+:where(html[data-site-style="reading-room"]) .trash-page .trash-info small {display:block;margin-top:6px}
+:where(html[data-site-style="reading-room"]) .trash-restore-page>h1 {font:700 26px/1.4 var(--serif)}
+
+:where(html[data-site-style="orbit-glass"]) .trash-page:not(.trash-empty-page) .trash-heading {justify-content:flex-end}
+:where(html[data-site-style="orbit-glass"]) .trash-page:not(.trash-empty-page) .trash-card {background:var(--panel-surface);backdrop-filter:var(--panel-filter);border-radius:var(--radius);padding:22px}
+:where(html[data-site-style="orbit-glass"]) .trash-tools button:last-child,:where(html[data-site-style="orbit-glass"]) .trash-heading button {color:var(--danger)}
+:where(html[data-site-style="orbit-glass"]) .trash-restore-page .trash-selected {padding-bottom:18px;border-bottom:1px solid var(--hairline)}
+:where(html[data-site-style="orbit-glass"]) .trash-restore-page { max-width:660px; margin-inline:auto; padding-top:0; }
+:where(html[data-site-style="orbit-glass"]) .trash-restore-page>h1 { font-weight:550; font-size:22px; }
+:where(html[data-site-style="orbit-glass"]) .trash-selected>div { min-width:0; overflow-wrap:anywhere; }
+:where(html[data-site-style="orbit-glass"]) .trash-info h3,:where(html[data-site-style="orbit-glass"]) .trash-selected h2 { overflow-wrap:anywhere; }
+@media(max-width:540px){
+  :where(html[data-site-style="orbit-glass"]) .trash-restore-actions .ts-primary {flex-basis:100%}
+  :where(html[data-site-style="orbit-glass"]) .trash-restore-actions .ts-button,:where(html[data-site-style="orbit-glass"]) .trash-tools .ts-button { flex-grow:1; }
+  :where(html[data-site-style="orbit-glass"]) .trash-card .trash-tools {padding-left:0}
+}

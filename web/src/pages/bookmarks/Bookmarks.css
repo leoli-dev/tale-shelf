@@ -1,0 +1,46 @@
+.bookmarks-page{max-width:960px;margin:0 auto}
+.bookmarks-page h1{font-size:32px;margin:0 0 24px}
+.bookmarks-card{padding:clamp(20px,3vw,34px);margin:0 0 18px;border:1px solid var(--hairline);border-radius:16px;background:var(--surface)}
+.bookmarks-card h2{font:700 20px var(--serif);margin:0 0 16px}
+.bookmarks-card article+article{border-top:1px solid var(--hairline)}
+.bookmarks-link{display:flex;flex-direction:column;gap:4px;padding:16px 0;min-height:44px;overflow-wrap:anywhere}
+.bookmarks-link small{font-size:13px;color:var(--muted)}
+.bookmarks-actions{display:flex;gap:8px;padding-bottom:16px;flex-wrap:wrap}
+.bookmarks-filter select{display:block;min-height:44px;max-width:100%;padding:10px 12px;background:var(--surface);color:var(--ink);border:1px solid var(--hairline);border-radius:10px}
+.bookmarks-page textarea{display:block;width:100%;min-height:100px;background:var(--surface);color:var(--ink);border:1px solid var(--hairline)}
+@media(max-width:767px){.bookmarks-card{padding:20px}.bookmarks-page h1{font-size:26px}}
+.bookmarks-link b{color:var(--ink)}
+.bookmarks-page>.context{color:var(--muted);font-size:14px}
+.bookmarks-filter{margin-bottom:20px}
+.bookmarks-empty{font:16px/1.65 var(--sans)}
+.bookmarks-empty h1{font-size:32px;line-height:1.65;letter-spacing:-.04em;margin:7px 0 25px}
+.bookmarks-empty .bookmarks-card>p{color:var(--muted)}
+.bookmarks-empty-actions{margin-top:15px}
+.bookmarks-empty-actions .ts-button{border-radius:9px;min-height:46.4px}
+.p0-main.library:has(.bookmarks-empty){max-width:970px;padding:52px clamp(22px,4vw,64px) 80px}
+@media(max-width:767px){.p0-main.library:has(.bookmarks-empty){padding:25px 16px 50px}.bookmarks-empty>.context{font-size:13px}.bookmarks-empty h1{font-size:26px;margin:5px 0 20px}.bookmarks-empty .bookmarks-card{padding:19px}}
+
+:where(html[data-site-style="reading-room"]) .bookmarks-page .bookmarks-filter {display:flex;align-items:center;gap:14px;font-size:14px}
+:where(html[data-site-style="reading-room"]) .bookmarks-filter select{flex:1;max-width:320px;min-width:0}
+:where(html[data-site-style="reading-room"]) .bookmarks-page:not(.bookmarks-empty) .bookmarks-card {padding:22px 24px}
+:where(html[data-site-style="reading-room"]) .bookmarks-card h2 {padding-bottom:12px;border-bottom:1px solid var(--hairline)}
+:where(html[data-site-style="reading-room"]) .bookmarks-card .bookmarks-link {border-left:2px solid var(--accent);padding:0 16px;margin-block:18px}
+:where(html[data-site-style="reading-room"]) .bookmarks-link b{font:600 16px/1.7 var(--serif)}
+:where(html[data-site-style="reading-room"]) .bookmarks-link:hover b{color:var(--accent)}
+@media(min-width:1024px){
+ :where(html[data-site-style="reading-room"]) .bookmarks-card article{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+ :where(html[data-site-style="reading-room"]) .bookmarks-actions{padding:0}
+}
+
+:where(html[data-site-style="orbit-glass"]) .bookmarks-page .bookmarks-filter { display:flex; gap:14px; align-items:center; font-size:14px; color:var(--muted); }
+:where(html[data-site-style="orbit-glass"]) .bookmarks-filter select { min-width:0; flex:1; max-width:300px; }
+:where(html[data-site-style="orbit-glass"]) .bookmarks-page:not(.bookmarks-empty) .bookmarks-card {
+  border-radius:var(--radius); padding:22px; background:var(--panel-surface); backdrop-filter:var(--panel-filter);
+}
+:where(html[data-site-style="orbit-glass"]) .bookmarks-card h2 a {color:var(--ink)}
+:where(html[data-site-style="orbit-glass"]) .bookmarks-card article { display:flex; align-items:center; gap:16px; flex-wrap:wrap; padding:16px 0; }
+:where(html[data-site-style="orbit-glass"]) .bookmarks-card .bookmarks-link { flex:1 1 280px; padding:0 0 0 16px; border-left:2px solid var(--accent); }
+:where(html[data-site-style="orbit-glass"]) .bookmarks-card .bookmarks-link b { font:500 16px/1.7 var(--serif); }
+:where(html[data-site-style="orbit-glass"]) .bookmarks-actions { padding:0; }
+:where(html[data-site-style="orbit-glass"]) .bookmarks-actions button:last-child {color:var(--danger)}
+:where(html[data-site-style="orbit-glass"]) .bookmarks-page textarea { padding:14px; margin:10px 0 18px; }

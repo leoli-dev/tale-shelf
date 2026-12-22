@@ -1,0 +1,20 @@
+services:
+  api:
+    environment:
+      TALESHELF_ORIGIN: https://gateway
+  gateway:
+    environment:
+      TALESHELF_HOST: gateway
+  worker:
+    environment:
+      TALESHELF_WORKER_SLOTS: '2'
+  references:
+    image: python:3.13-slim
+    command: [python3, -I, -m, http.server, '8000', --bind, 0.0.0.0]
+    working_dir: /reference
+    volumes:
+      - ${TALESHELF_DESIGN_ROOT:?}:/reference:ro
+    restart: 'no'
+networks:
+  default:
+    internal: true

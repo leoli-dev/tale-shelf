@@ -1,0 +1,39 @@
+:where(html[data-site-style="reading-room"]) .p0-card { padding: 22px 24px; border-radius: 16px; background: var(--panel-surface); backdrop-filter: var(--panel-filter); border: 1px solid var(--panel-border); margin-top: 18px; }
+:where(html[data-site-style="reading-room"]) .p0-card > h2 { font-size: 16px; font-weight: 700; margin-bottom: 4px; }
+:where(html[data-site-style="reading-room"]) .p0-card > p { font-size: 13px; color: var(--muted); }
+:where(html[data-site-style="reading-room"]) .p0-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; }
+:where(html[data-site-style="reading-room"]) .p0-table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13.5px; }
+:where(html[data-site-style="reading-room"]) .p0-table th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); padding: 8px 10px; border-bottom: 1px solid var(--hairline); }
+:where(html[data-site-style="reading-room"]) .p0-table td { padding: 8px 10px; border-bottom: 1px solid var(--hairline); vertical-align: middle; }
+:where(html[data-site-style="reading-room"]) .p0-table tr.missing td { color: var(--muted); }
+:where(html[data-site-style="reading-room"]) .p0-prow { display: flex; align-items: center; gap: 16px; padding: 14px 12px; border-bottom: 1px solid var(--hairline); border-radius: 10px; color: var(--ink); }
+:where(html[data-site-style="reading-room"]) .p0-prow:hover { background: var(--hover); }
+:where(html[data-site-style="reading-room"]) .p0-prow .kind { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; background: var(--hover); color: var(--accent-soft); flex: none; }
+:where(html[data-site-style="reading-room"]) .p0-prow .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+:where(html[data-site-style="reading-room"]) .p0-prow b { font-size: 15px; }
+:where(html[data-site-style="reading-room"]) .p0-prow small { font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+
+:where(html[data-site-style="reading-room"]) .users-heading,:where(html[data-site-style="reading-room"]) .users-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}:where(html[data-site-style="reading-room"]) .users-heading h2,:where(html[data-site-style="reading-room"]) .users-help,:where(html[data-site-style="reading-room"]) .users-status{font-size:13px;color:var(--muted)}:where(html[data-site-style="reading-room"]) .users-help:empty{display:none}:where(html[data-site-style="reading-room"]) .users-status:empty{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);margin:0}:where(html[data-site-style="reading-room"]) .users-help,:where(html[data-site-style="reading-room"]) .users-status{margin-top:8px}:where(html[data-site-style="reading-room"]) .users .p0-prow{flex-wrap:wrap}:where(html[data-site-style="reading-room"]) .users .p0-prow b{overflow-wrap:anywhere}:where(html[data-site-style="reading-room"]) .users-form fieldset{border:0;margin:0;padding:0;min-width:0}:where(html[data-site-style="reading-room"]) .users-consequence{font-size:15px;margin-top:12px}:where(html[data-site-style="reading-room"]) .users-feedback{margin-top:20px}@media(max-width:767px){:where(html[data-site-style="reading-room"]) .p0-card{padding:18px 16px}:where(html[data-site-style="reading-room"]) .users-actions{width:100%}:where(html[data-site-style="reading-room"]) .p0-prow .side{display:none}}
+
+:where(html[data-site-style="reading-room"]) .users-heading h2{font-size:13.5px}
+
+:where(html[data-site-style="orbit-glass"]) .users-heading,:where(html[data-site-style="orbit-glass"]) .users-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}:where(html[data-site-style="orbit-glass"]) .users-heading h2,:where(html[data-site-style="orbit-glass"]) .users-help,:where(html[data-site-style="orbit-glass"]) .users-status{font-size:13px;color:var(--muted)}:where(html[data-site-style="orbit-glass"]) .users-help:empty{display:none}:where(html[data-site-style="orbit-glass"]) .users-status:empty{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);margin:0}:where(html[data-site-style="orbit-glass"]) .users-help,:where(html[data-site-style="orbit-glass"]) .users-status{margin-top:8px}:where(html[data-site-style="orbit-glass"]) .users .p0-prow{flex-wrap:wrap}:where(html[data-site-style="orbit-glass"]) .users .p0-prow b{overflow-wrap:anywhere}:where(html[data-site-style="orbit-glass"]) .users-form fieldset{border:0;margin:0;padding:0;min-width:0}:where(html[data-site-style="orbit-glass"]) .users-consequence{font-size:15px;margin-top:12px}:where(html[data-site-style="orbit-glass"]) .users-feedback{margin-top:20px}@media(max-width:767px){:where(html[data-site-style="orbit-glass"]) .p0-card{padding:18px 16px}:where(html[data-site-style="orbit-glass"]) .users-actions{width:100%}:where(html[data-site-style="orbit-glass"]) .p0-prow .side{display:none}}
+
+:where(html[data-site-style="orbit-glass"]) .users-heading h2{font-size:13.5px}
+
+:where(html[data-site-style="orbit-glass"]) .admin .p0-card h2 { font-size:18px; font-weight:550; line-height:1.5; margin-bottom:6px; }
+:where(html[data-site-style="orbit-glass"]) .admin .p0-card :is(p,small) { line-height:1.7; }
+:where(html[data-site-style="orbit-glass"]) .admin .p0-prow:last-child { border-bottom:0; }
+:where(html[data-site-style="orbit-glass"]) .admin .p0-prow .kind { background:var(--glint),var(--accent-tint); box-shadow:var(--lens); border-radius:50%; color:var(--ink); }
+:where(html[data-site-style="orbit-glass"]) .users .users-heading h2 { font-size:16px; color:var(--ink-2); }
+:where(html[data-site-style="orbit-glass"]) .users .p0-prow { padding:14px 4px; }
+:where(html[data-site-style="orbit-glass"]) .users .p0-prow:first-child {padding-top:0}
+:where(html[data-site-style="orbit-glass"]) .users .p0-prow:last-child {padding-bottom:0}
+:where(html[data-site-style="orbit-glass"]) .admin .p0-small { border-radius:20px; min-height:38px; font-size:13px; }
+@media(max-width:767px) {
+  :where(html[data-site-style="orbit-glass"]) .admin .p0-card h2 { font-size:16px; }
+  :where(html[data-site-style="orbit-glass"]) .users .users-actions { justify-content:start; }
+  :where(html[data-site-style="orbit-glass"]) .users-actions .ts-button { flex:1; min-height:44px; }
+  :where(html[data-site-style="orbit-glass"]) .admin .p0-card { padding:18px 16px; }
+  :where(html[data-site-style="orbit-glass"]) .admin .p0-prow { gap:10px; padding-inline:0; }
+}

@@ -1,0 +1,44 @@
+services:
+  toolchain:
+    build: {context: ., target: rust-toolchain}
+    profiles: [tools]
+    working_dir: /workspace
+    environment: {CARGO_TARGET_DIR: /workspace/target}
+    volumes:
+      - .:/workspace
+      - cargo-registry:/usr/local/cargo/registry
+      - cargo-git:/usr/local/cargo/git
+      - cargo-target:/workspace/target
+  web-toolchain:
+    image: node:22.16.0-bookworm-slim
+    profiles: [tools]
+    working_dir: /workspace/web
+    volumes:
+      - .:/workspace
+      - node-modules:/workspace/web/node_modules
+  web-dev:
+    image: node:22.16.0-bookworm-slim
+    working_dir: /workspace/web
+    command: ["sh", "-c", "npm ci && npm run dev"]
+    volumes:
+      - .:/workspace
+      - node-modules:/workspace/web/node_modules
+  gateway:
+    volumes:
+      - ./deploy/Caddyfile.dev:/etc/caddy/Caddyfile:ro
+    depends_on:
+      web-dev: {condition: service_started}
+  api:
+    entrypoint: ["/workspace/target/debug/taleshelf"]
+    volumes: ["cargo-target:/workspace/target:ro"]
+  worker:
+    entrypoint: ["/workspace/target/debug/taleshelf"]
+    volumes: ["cargo-target:/workspace/target:ro"]
+  migrate:
+    entrypoint: ["/workspace/target/debug/taleshelf"]
+    volumes: ["cargo-target:/workspace/target:ro"]
+volumes:
+  cargo-registry:
+  cargo-git:
+  cargo-target:
+  node-modules:

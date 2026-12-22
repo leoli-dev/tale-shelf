@@ -1,0 +1,3 @@
+.p0-voices{max-height:212px;overflow:auto}.voice-filter{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin-top:8px}.voice-filter.with-language{grid-template-columns:minmax(0,1fr) 180px}.generate-sheet .voice-filter .p0-search{margin-top:0;min-width:0;display:block}.generate-sheet .voice-filter .p0-search .ui-icon{position:absolute;left:12px;top:14px;color:var(--muted)}.generate-sheet .voice-filter .p0-search input{height:44px;padding-left:40px}.voice-filter>.p0-select{height:44px;min-width:0}@media(max-width:767px){.voice-filter.with-language{grid-template-columns:minmax(0,1fr);gap:8px}}
+
+.generate-sheet .voice-filter .p0-search input::placeholder { color: var(--muted); opacity: 1; }

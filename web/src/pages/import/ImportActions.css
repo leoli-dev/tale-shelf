@@ -1,0 +1,5 @@
+/* Existing shell menu surface, reused inside import rows. */
+.import-actions { position:relative; }
+.import-actions nav { position:absolute;right:0;top:100%;min-width:148px;padding:12px;background:var(--sheet);border:1px solid var(--panel-border);border-radius:12px;z-index:5; }
+.import-actions nav .ts-button { display:flex;width:100%;min-height:44px; }
+.import-actions.grip nav { left:0;right:auto; }

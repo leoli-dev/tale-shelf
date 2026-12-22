@@ -1,0 +1,17 @@
+services:
+  voice-fixture:
+    image: python:3.13-slim
+    command: [python3, -I, /source/tests/browser/ux-06-catalog.py]
+    volumes:
+      - ${TALESHELF_BROWSER_SOURCE:?}:/source:ro
+  api:
+    environment:
+      TALESHELF_TTS_ALLOW_HTTP_HOSTS: mock-tts,voice-fixture
+  worker:
+    environment:
+      TALESHELF_TTS_ALLOW_HTTP_HOSTS: mock-tts,voice-fixture
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${CI_SMOKE_NETWORK_SUBNET:-10.231.206.0/24}

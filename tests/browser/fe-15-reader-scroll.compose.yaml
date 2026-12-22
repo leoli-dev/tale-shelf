@@ -1,0 +1,47 @@
+services:
+  web:
+    image: node:22.16.0-bookworm-slim
+    working_dir: /source/web
+    environment: {__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: web}
+    command: [sh, -ec, 'npm ci && npm run dev -- --port 5173']
+    volumes:
+      - ${FE15_SOURCE:?}:/source
+      - modules:/source/web/node_modules
+  baseline:
+    image: node:22.16.0-bookworm-slim
+    working_dir: /baseline/web
+    environment: {__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: baseline}
+    command: [sh, -ec, 'npm ci && npm run dev -- --port 5173']
+    volumes:
+      - baseline:/baseline
+      - base-modules:/baseline/web/node_modules
+      - ${FE15_SOURCE:?}/web/tests/reader-scroll.html:/baseline/web/tests/reader-scroll.html:ro
+      - ${FE15_SOURCE:?}/web/tests/reader-scroll.tsx:/baseline/web/tests/reader-scroll.tsx:ro
+      - ${FE15_SOURCE:?}/tests/fixtures/fe-17-worker.json:/baseline/tests/fixtures/fe-17-worker.json:ro
+      - ${FE15_SOURCE:?}/tests/fixtures/fe-17-producer-edges.json:/baseline/tests/fixtures/fe-17-producer-edges.json:ro
+  browser:
+    image: ${FE15_BROWSER_IMAGE:?}
+    build:
+      context: ../..
+      dockerfile: tests/browser/Dockerfile
+      target: shell-checks
+    working_dir: /work
+    shm_size: 1gb
+    environment:
+      NODE_PATH: /work/node_modules
+      EVIDENCE_DIR: /evidence
+      FE15_SOURCE_HEAD: ${FE15_SOURCE_HEAD:?}
+      FE15_SOURCE_TREE: ${FE15_SOURCE_TREE:?}
+    volumes:
+      - ${FE15_SOURCE:?}:/source:ro
+      - ${EVIDENCE_DIR:?}:/evidence
+    command: [node, /source/tests/browser/fe-15-reader-scroll.cjs]
+volumes:
+  modules:
+  base-modules:
+  baseline:
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${FE15_NETWORK_SUBNET:-10.231.159.0/24}

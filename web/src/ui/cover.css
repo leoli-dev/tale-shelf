@@ -1,0 +1,200 @@
+:where(html[data-site-style="reading-room"]) .book-cover {
+  position: relative;
+  flex: none;
+  width: clamp(80px, 7vw, 106px);
+  aspect-ratio: 0.67;
+  overflow: hidden;
+  border-radius: 3px;
+  container-type: inline-size;
+  background: var(--binding) center / cover;
+  box-shadow:
+    1px 3px 5px var(--shadow),
+    0 10px 18px -6px var(--player-shadow);
+}
+:where(html[data-site-style="reading-room"]) .cover-custom {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+:where(html[data-site-style="reading-room"]) .cover-editor {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+:where(html[data-site-style="reading-room"]) .cover-editor > label {
+  display: grid;
+  gap: 6px;
+}
+:where(html[data-site-style="reading-room"]) .cover-editor input {
+  max-width: 100%;
+}
+:where(html[data-site-style="reading-room"]) .cover-editor p {
+  margin: 0;
+}
+:where(html[data-site-style="reading-room"]) .cover-editor p:empty {
+  margin-top: -12px;
+}
+:where(html[data-site-style="reading-room"]) .cover-editor-previews,
+:where(html[data-site-style="reading-room"]) .cover-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+:where(html[data-site-style="reading-room"]) .cover-editor-previews figure {
+  flex: 1;
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  margin: 0;
+  min-width: 0;
+}
+:where(html[data-site-style="reading-room"]) .cover-editor-previews :is(.book-cover, figure > img) {
+  width: min(100%, 112px);
+  aspect-ratio: 2 / 3;
+}
+:where(html[data-site-style="reading-room"]) .cover-editor-previews .cover-custom,
+:where(html[data-site-style="reading-room"]) .cover-editor-previews figure > img {
+  object-fit: contain;
+  background-color: var(--ground);
+}
+
+:where(html[data-site-style="reading-room"]) .book-cover-shelf {
+  width: 100%;
+  aspect-ratio: 2/3;
+}
+:where(html[data-site-style="reading-room"]) .cover-tone-0 {
+  --binding: url(/brand/cover-moon.webp);
+}
+:where(html[data-site-style="reading-room"]) .cover-tone-1 {
+  --binding: url(/brand/cover-river.webp);
+}
+:where(html[data-site-style="reading-room"]) .cover-tone-2 {
+  --binding: url(/brand/cover-courtyard.webp);
+}
+:where(html[data-site-style="reading-room"]) .cover-tone-3 {
+  --binding: url(/brand/cover-reeds.webp);
+}
+:where(html[data-site-style="reading-room"]) .cover-tone-4 {
+  --binding: var(--print-vermilion);
+}
+:where(html[data-site-style="reading-room"]) .cover-tone-5 {
+  --binding: var(--print-parchment);
+  --title-color: var(--print-navy);
+}
+:where(html[data-site-style="reading-room"]) .cover-tone-6 {
+  --binding: var(--print-midnight);
+}
+:where(html[data-site-style="reading-room"]) .cover-tone-7 {
+  --binding: var(--print-gold);
+  --title-color: var(--print-umber);
+}
+:where(html[data-site-style="reading-room"]) .cover-print,
+:where(html[data-site-style="reading-room"]) .book-cover::after {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+:where(html[data-site-style="reading-room"]) .book-cover::after {
+  content: '';
+  pointer-events: none;
+  background: linear-gradient(90deg, var(--print-surface), transparent 2%, var(--print-surface-2) 3%, var(--print-surface-3) 5%, transparent 7%);
+  box-shadow: inset 0 0 0 1px var(--print-box-shadow);
+}
+:where(html[data-site-style="reading-room"]) .cover-title {
+  position: absolute;
+  top: 9%;
+  left: 9%;
+  right: 7%;
+  text-align: center;
+  letter-spacing: 0.07em;
+  font: 700 14.5cqw/1.35 var(--serif);
+  color: var(--title-color, var(--print-ink));
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+:where(html[data-site-style="reading-room"]) .cover-title[data-long='true'] {
+  font-size: 11.8cqw;
+}
+:where(html[data-site-style="reading-room"]) :is(.cover-tone-0, .cover-tone-1, .cover-tone-2, .cover-tone-3) .cover-title {
+  left: auto;
+  right: 12%;
+  display: block;
+  writing-mode: vertical-rl;
+  font-size: 14cqw;
+  letter-spacing: 0.15em;
+  color: var(--print-ink-2);
+  background: var(--print-surface-4);
+  padding: 6% 3% 4%;
+  max-height: 80%;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  box-shadow: 0 2px 5px var(--print-box-shadow-2);
+}
+:where(html[data-site-style="reading-room"]) .book-cover.compact .cover-title {
+  display: block;
+}
+@container (max-width:46px) {
+  :where(html[data-site-style="reading-room"]) .book-cover:not(.compact) .cover-title {
+    display: none;
+  }
+}
+
+:where(html[data-site-style="orbit-glass"]) .book-cover {
+  position: relative; flex: none; width: clamp(80px,7vw,106px); aspect-ratio: 0.67;
+  overflow: hidden; border-radius: 3px; background: var(--ground) center / cover;
+  box-shadow: inset 3px 0 1px var(--shadow), inset 5px 0 1px var(--cover-label), 1px 3px 5px var(--shadow);
+}
+:where(html[data-site-style="orbit-glass"]) .cover-title {
+  position: absolute; top: 8%; right: 12%; max-height: 86%; max-width: 70%; overflow: hidden;
+  writing-mode: vertical-rl; white-space: nowrap; text-overflow: ellipsis;
+  font: 700 17px/1.15 var(--serif); color: var(--cover-ink); letter-spacing: .08em;
+  padding: 4px 2px; background: var(--cover-label); border-block: 1px solid var(--hairline);
+}
+:where(html[data-site-style="orbit-glass"]) .book-cover.compact .cover-title{display:grid;place-items:center;inset:0;max-width:100%;max-height:100%;writing-mode:horizontal-tb;white-space:normal;font-size:13px;letter-spacing:0;padding:4px;background:transparent;border:0;color:var(--ink)}
+:where(html[data-site-style="orbit-glass"]) .cover-custom { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+
+:where(html[data-site-style="orbit-glass"]) .cover-editor { display: grid; gap: 12px; margin-top: 12px; }
+:where(html[data-site-style="orbit-glass"]) .cover-editor > label { display: grid; gap: 6px; }
+:where(html[data-site-style="orbit-glass"]) .cover-editor input { max-width: 100%; }
+:where(html[data-site-style="orbit-glass"]) .cover-editor p { margin: 0; }
+:where(html[data-site-style="orbit-glass"]) .cover-editor p:empty { margin-top: -12px; }
+:where(html[data-site-style="orbit-glass"]) .cover-editor-previews,
+:where(html[data-site-style="orbit-glass"]) .cover-editor-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+:where(html[data-site-style="orbit-glass"]) .cover-editor-previews figure { flex: 1; display: grid; align-content: start; gap: 6px; margin: 0; min-width: 0; }
+:where(html[data-site-style="orbit-glass"]) .cover-editor-previews :is(.book-cover, figure > img) { width: min(100%, 112px); aspect-ratio: 2 / 3; }
+:where(html[data-site-style="orbit-glass"]) .cover-editor-previews .cover-custom,
+:where(html[data-site-style="orbit-glass"]) .cover-editor-previews figure > img { object-fit: contain; background-color: var(--ground); }
+
+:where(html[data-site-style="orbit-glass"]) .book-cover {
+  container-type:inline-size; border-radius:4px 10px 10px 4px;
+  background-color:var(--print-surface); box-shadow:0 8px 18px -5px var(--player-shadow);
+}
+:where(html[data-site-style="orbit-glass"]) .book-cover-shelf { width:100%; aspect-ratio:2/3; }
+:where(html[data-site-style="orbit-glass"]) .book-cover:not(:has(img)) { background-image:var(--art); }
+:where(html[data-site-style="orbit-glass"]) .cover-tone-0 { --art:url('/brand/cover-moon.webp'); }
+:where(html[data-site-style="orbit-glass"]) .cover-tone-1 { --art:url('/brand/cover-river.webp'); }
+:where(html[data-site-style="orbit-glass"]) .cover-tone-2 { --art:url('/brand/cover-reeds.webp'); }
+:where(html[data-site-style="orbit-glass"]) .cover-tone-3 { --art:url('/brand/cover-courtyard.webp'); }
+:where(html[data-site-style="orbit-glass"]) .book-cover::after {
+  content:''; position:absolute; inset:0; pointer-events:none; border-radius:inherit;
+  background:linear-gradient(90deg,var(--print-surface-2),transparent 2%,var(--print-surface-2) 4%,var(--print-surface-3) 5%,transparent 9%);
+  box-shadow:inset 0 0 0 1px var(--print-box-shadow);
+}
+:where(html[data-site-style="orbit-glass"]) .book-cover:not(.compact) .cover-title {
+  top:9%; right:12%; padding:.55em .3em; border-radius:2px;
+  background:var(--print-surface-4); color:var(--print-ink); font-size:clamp(11.5px,13cqw,26px);
+  letter-spacing:.12em; text-shadow:none;
+}
+:where(html[data-site-style="orbit-glass"]) .book-cover.compact .cover-title {color:white;background:var(--print-surface-5)}
+:where(html[data-site-style="orbit-glass"]) .cover-tone-4 { --art:url('/brand/cover-crane.webp'); }
+:where(html[data-site-style="orbit-glass"]) .cover-tone-5 { --art:url('/brand/cover-coast.webp'); }
+:where(html[data-site-style="orbit-glass"]) .cover-tone-6 { --art:url('/brand/cover-train.webp'); }
+:where(html[data-site-style="orbit-glass"]) .cover-tone-7 { --art:url('/brand/cover-spring.webp'); }

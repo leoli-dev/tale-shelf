@@ -1,0 +1,13 @@
+.factory-models{display:flex;flex-direction:column;gap:14px;min-width:0}
+.factory-models .p0-help{font-size:13px;line-height:1.6;color:var(--muted);margin:0;overflow-wrap:anywhere}
+.factory-model-list{display:flex;flex-direction:column;gap:14px;min-width:0}
+.factory-model-card{display:flex;flex-direction:column;gap:10px;padding:14px;border:1px solid var(--hairline);border-radius:12px;background:var(--ground);min-width:0}
+.factory-model-card>header{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.factory-model-title{display:flex;flex-direction:column;gap:2px;min-width:0}
+.factory-model-title b{font-size:15px}
+.factory-model-title small,.factory-model-status{font-size:12.5px;color:var(--muted);overflow-wrap:anywhere}
+.factory-model-fields{display:flex;flex-direction:column;gap:6px;border:0;margin:0;padding:0;min-width:0}
+.factory-model-fields .p0-check{display:flex;align-items:center;gap:10px;min-height:44px;font-size:14px}
+.factory-model-fields .p0-check input{width:18px;height:18px;accent-color:var(--accent-fill);flex:none}
+.factory-model-fields .p0-params{margin-top:6px}
+@media(max-width:767px){.factory-model-card{padding:12px}}

@@ -1,0 +1,34 @@
+.backups-intro,.backups-notice{font-size:13.5px;color:var(--muted)}
+.backups-notice{margin-top:8px}
+.backups .p0-card{padding:22px 24px}
+.backups-settings{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px;font-size:13.5px}
+.backups-settings input{width:90px}
+.backups-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.backups-table-scroll{overflow-x:auto}
+.backups-table{table-layout:fixed;min-width:620px}
+.backups-table td{overflow-wrap:anywhere}
+.backups-table th:nth-child(1){width:28%}
+.backups-table th:nth-child(2){width:14%}
+.backups-table th:nth-child(3){width:18%}
+.backups-table th:last-child{width:40%}
+.backups-failure{font-size:12px;color:var(--muted);margin-top:4px}
+.backups-scroll-help{display:none}
+@media(max-width:767px){.backups-scroll-help{display:block;margin-top:8px;font-size:12px;color:var(--muted)}}
+
+
+
+:where(html[data-site-style="orbit-glass"]) .backups .p0-card h2 small { font-size:13px; font-weight:400; margin-left:8px; color:var(--muted); }
+:where(html[data-site-style="orbit-glass"]) .backups .backups-settings { gap:12px; margin:16px 0 6px; }
+:where(html[data-site-style="orbit-glass"]) .backups-settings .p0-input { width:76px; }
+:where(html[data-site-style="orbit-glass"]) .backups-table td { padding-block:16px; }
+:where(html[data-site-style="orbit-glass"]) .backups .backups-actions a {font-size:13px;padding-inline:12px}
+@media(max-width:767px) {
+  :where(html[data-site-style="orbit-glass"]) .backups .backups-table { display:block; width:100%; min-width:0; }
+  :where(html[data-site-style="orbit-glass"]) .backups-table thead { position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden; }
+  :where(html[data-site-style="orbit-glass"]) .backups-table tbody { display:block; }
+  :where(html[data-site-style="orbit-glass"]) .backups-table tr { display:grid; grid-template-columns:1fr auto; gap:10px; padding:16px 0; border-top:1px solid var(--hairline); }
+  :where(html[data-site-style="orbit-glass"]) .backups .backups-table td { width:auto; padding:0; border:0; }
+  :where(html[data-site-style="orbit-glass"]) .backups-table td:nth-child(2) { color:var(--muted); }
+  :where(html[data-site-style="orbit-glass"]) .backups-table td:nth-child(n+3) { grid-column:1/-1; }
+  :where(html[data-site-style="orbit-glass"]) .backups .backups-scroll-help { display:none; }
+}

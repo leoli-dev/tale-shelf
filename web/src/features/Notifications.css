@@ -1,0 +1,7 @@
+.inbox-trigger{position:relative;flex:none}
+.inbox-trigger b{position:absolute;top:0;right:0;padding:0 4px;min-width:16px;border-radius:10px;background:var(--ink);color:var(--surface);font-size:12px;line-height:16px}
+.inbox-items{overflow-wrap:anywhere;line-height:1.6;font-size:15px}
+.inbox-items article{padding:16px 0;border-bottom:1px solid var(--hairline)}
+.inbox-items small{color:var(--muted)}
+.inbox-items strong{color:var(--warn)}
+.inbox-items a{display:block;text-decoration:underline;margin-block:10px}

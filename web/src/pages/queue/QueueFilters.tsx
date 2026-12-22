@@ -1,0 +1,6 @@
+import {queueSelection,type QueueTab,type FilterData} from '../../features/queue/data';
+export {queueSelection};
+export type {QueueTab,FilterData};
+import {Segmented} from '../../ui/Segmented';
+import './QueueFilters.css';
+export function QueueFilters({tab,book,chapter,data,counts,change}:{tab:QueueTab;book:string;chapter:string;data:FilterData|null;counts?:FilterData['counts'];change:(tab:QueueTab,book:string,chapter:string)=>void}){return <div className="queue-filters"><Segmented label="任务状态" value={tab} options={[{value:'active',label:'进行中',count:counts?.active??'…'},{value:'done',label:'已完成',count:counts?.completed??'…'},{value:'failed',label:'失败',count:counts?.failed??'…'}]} onChange={value=>change(value,book,chapter)}/><select className="p0-select" aria-label="按书筛选" value={book} onChange={e=>change(tab,e.target.value,'')}><option value="">全部书籍</option>{data?.books.map(b=><option key={b.id} value={b.id}>{b.title}</option>)}</select><select className="p0-select" aria-label="按章筛选" value={chapter} disabled={!book} title={!book?'先选择一本书':undefined} onChange={e=>change(tab,book,e.target.value)}><option value="">全部章节</option>{data?.books.find(b=>b.id===book)?.chapters.map(c=><option key={c.id} value={c.id}>{c.title}</option>)}</select></div>;}

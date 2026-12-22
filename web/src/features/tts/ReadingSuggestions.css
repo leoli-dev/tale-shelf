@@ -1,0 +1,12 @@
+.reading-suggestions{margin:8px 0 14px;padding:12px 14px;min-width:0;border:1px solid var(--hairline);border-radius:12px;font-size:14px;line-height:1.5;overflow-wrap:anywhere}
+.reading-suggestions .reading-actions{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap}
+.reading-suggestions .reading-actions>span{font-size:13px;color:var(--muted)}
+.reading-suggestions .ts-button{min-height:44px;max-width:100%;height:auto;white-space:normal}
+.reading-suggestions .reading-caution,.reading-suggestions [role=alert]{color:var(--warn);margin:8px 0;font-size:13px}
+.reading-suggestions .reading-picks{margin:10px 0;border-bottom:1px solid var(--hairline)}
+.reading-suggestions .reading-picks .p0-check{margin:0;border-top:1px solid var(--hairline);font-variant-numeric:tabular-nums;cursor:pointer}
+.reading-picks input{flex:none}
+.reading-picks span{display:flex;flex-wrap:wrap;gap:4px 10px;flex:1}
+.reading-picks .reading-word{font-weight:600}
+.reading-picks b{color:var(--accent);font-weight:500}
+.reading-picks small{font-size:13px;color:var(--muted)}

@@ -1,0 +1,7 @@
+.p0-progress { display: block; height: 3px; border-radius: 2px; background: var(--hairline); overflow: hidden; }
+.p0-progress span { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
+.p0-progress span{width:var(--progress)}
+
+
+
+:where(html[data-site-style="orbit-glass"]) .p0-progress span {transition:width .36s var(--ease)}

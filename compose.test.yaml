@@ -1,0 +1,20 @@
+services:
+  toolchain:
+    build: {context: ., target: rust-toolchain}
+    profiles: [tools]
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - test-cargo-registry:/usr/local/cargo/registry
+      - test-cargo-target:/workspace/target
+  web-toolchain:
+    image: node:22.16.0-bookworm-slim
+    profiles: [tools]
+    working_dir: /workspace/web
+    volumes:
+      - .:/workspace
+      - test-node-modules:/workspace/web/node_modules
+volumes:
+  test-cargo-registry:
+  test-cargo-target:
+  test-node-modules:

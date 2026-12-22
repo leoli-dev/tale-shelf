@@ -1,0 +1,14 @@
+services:
+  mock-tts:
+    build:
+      context: .
+      dockerfile: tests/mock-tts/Dockerfile
+    init: true
+    restart: "no"
+    # 不映射宿主机端口，8199 仅供隔离的测试网络访问。
+  api:
+    environment:
+      TALESHELF_TTS_ALLOW_HTTP_HOSTS: mock-tts
+  worker:
+    environment:
+      TALESHELF_TTS_ALLOW_HTTP_HOSTS: mock-tts

@@ -1,0 +1,62 @@
+.held-review {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:0 6px;
+  max-width:100%;
+  min-width:0;
+  font-size:13px;
+}
+.held-review :is(.held-astra,.held-finish).ts-button {
+  min-height:44px;
+  gap:5px;
+  padding:6px 7px;
+  color:var(--warn);
+  border:1px solid var(--hairline);
+  font-weight:600;
+  font-size:13px;
+  max-width:100%;
+  white-space:normal;
+}
+.held-review .held-finish.ts-button { color:var(--accent); }
+:is(.held-astra,.held-finish) .ui-icon { width:16px; height:16px; flex:none; }
+.held-review .held-finish + .held-astra { margin-top:6px; }
+.held-review .held-manual, .held-review .held-report.ts-button {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  box-sizing:border-box;
+  min-height:44px;
+  min-width:44px;
+  text-decoration:none;
+  padding:0 5px;
+  font-size:13px;
+  font-weight:500;
+  color:var(--ink-2);
+  background:transparent;
+  border:0;
+}
+.held-review .held-manual { color:var(--accent); }
+.held-review :is(.held-manual,.held-report):hover { text-decoration:underline; }
+.held-review .held-model { display:none; }
+.queue-page .status > .held-review :is(.held-astra,.held-finish) { flex-basis:100%; }
+.queue-page .p0-job:has(.status > .held-review) .voice small { white-space:normal; overflow-wrap:anywhere; }
+@media(max-width:1023px) {
+  .queue-page .status > .held-review .held-model { display:block; flex-basis:100%; padding-bottom:6px; overflow-wrap:anywhere; }
+}
+@container (max-width:840px) {
+  .queue-page .status > .held-review .held-model { display:block; flex-basis:100%; padding-bottom:6px; overflow-wrap:anywhere; }
+}
+@container (max-width:320px) {
+  .queue-page .status > .held-review :is(.held-astra,.held-finish) .ui-icon { display:none; }
+}
+.queue-page .ops:has(> .held-review) {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto auto;
+  align-items:center;
+  gap:2px 1px;
+}
+.queue-page .ops > .held-review { display:contents; }
+.queue-page .ops > .held-review :is(.held-astra,.held-finish) { grid-column:1/-1; }
+.queue-page .ops > .held-review .held-manual { padding:0; }
+.queue-page .ops > .held-review + .ts-button { padding:0 6px; }

@@ -1,0 +1,26 @@
+services:
+  api:
+    environment:
+      TALESHELF_ORIGIN: https://gateway
+  gateway:
+    environment:
+      TALESHELF_HOST: gateway
+  ui-fixture:
+    image: node:22.16.0-bookworm-slim
+    environment:
+      __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: ui-fixture
+    stop_grace_period: 3s
+    working_dir: /source/web
+    command: [sh, -ec, 'npm ci && npm run dev -- --port 5173']
+    volumes:
+      - ${TALESHELF_BROWSER_SOURCE:?}:/source
+      - browser-node:/source/web/node_modules
+  references:
+    image: python:3.13-slim
+    working_dir: /reference
+    command: [python3, -I, -m, http.server, '8000', --bind, 0.0.0.0]
+    stop_grace_period: 3s
+    volumes:
+      - ${TALESHELF_DESIGN_ROOT:?}:/reference:ro
+volumes:
+  browser-node:

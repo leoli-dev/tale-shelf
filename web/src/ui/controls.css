@@ -1,0 +1,150 @@
+:where(html[data-site-style="reading-room"]) .ts-button, :where(html[data-site-style="reading-room"]) .ts-switch, :where(html[data-site-style="reading-room"]) .ts-segmented span {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  font: inherit;
+  color: var(--ink);
+  cursor: pointer;
+}
+:where(html[data-site-style="reading-room"]) .ts-button { padding: 0 16px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--surface); gap: 7px; font-size: 14px; font-weight: 500; }
+:where(html[data-site-style="reading-room"]) .ts-button:hover { background: var(--hover); }
+:where(html[data-site-style="reading-room"]) .ts-primary { color: var(--on-fill); background: var(--accent-fill); border: 0; border-radius: 8px; font-weight: 600; }
+:where(html[data-site-style="reading-room"]) .ts-primary:hover { background: var(--accent-fill-hover); }
+:where(html[data-site-style="reading-room"]) .ts-icon { background: transparent; padding: 0; border: 0; }
+:where(html[data-site-style="reading-room"]) .ts-icon .ui-icon { width: 20px; height: 20px; }
+:where(html[data-site-style="reading-room"]) .ts-icon[aria-pressed=true] { background: var(--accent-tint); color: var(--accent-soft); }
+:where(html[data-site-style="reading-room"]) .ts-switch { gap: 10px; padding: 0; border: 0; background: transparent; }
+:where(html[data-site-style="reading-room"]) .ts-switch span { box-sizing: border-box; width: 42px; height: 26px; padding: 3px; border-radius: 16px; background: var(--control-border); }
+:where(html[data-site-style="reading-room"]) .ts-switch span::after { content: ''; display: block; width: 20px; height: 20px; border-radius: 50%; background: var(--on-fill); }
+:where(html[data-site-style="reading-room"]) .ts-switch[aria-checked=true] span { background: var(--accent-fill); }
+:where(html[data-site-style="reading-room"]) .ts-switch[aria-checked=true] span::after { margin-inline-start: auto; }
+:where(html[data-site-style="reading-room"]) .ts-segmented { display: inline-flex; flex-wrap: wrap; padding: 3px; border-radius: 9px; background: var(--hover); }
+:where(html[data-site-style="reading-room"]) .ts-segmented label { position: relative; }
+:where(html[data-site-style="reading-room"]) .ts-segmented input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+:where(html[data-site-style="reading-room"]) .ts-segmented span { padding: 0 12px; border-radius: 6px; }
+:where(html[data-site-style="reading-room"]) .ts-segmented input:checked + span { background: var(--surface); box-shadow: 0 1px 3px var(--shadow); }
+:where(html[data-site-style="reading-room"]) .ts-segmented input:focus-visible + span, :where(html[data-site-style="reading-room"]) .ts-button:focus-visible, :where(html[data-site-style="reading-room"]) .ts-switch:focus-visible, :where(html[data-site-style="reading-room"]) .ts-scrubber:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+:where(html[data-site-style="reading-room"]) .ts-scrubber { appearance: none; width: 100%; min-width: 44px; height: 44px; margin: 0; cursor: pointer; background: linear-gradient(var(--accent),var(--accent)) left center no-repeat, linear-gradient(var(--control-border),var(--control-border)) left center no-repeat; }
+:where(html[data-site-style="reading-room"]) .ts-scrubber::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; border-radius: 50%; background: var(--accent); }
+:where(html[data-site-style="reading-room"]) .ts-scrubber::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: var(--accent); }
+:where(html[data-site-style="reading-room"]) .ts-tag { display: inline-block; padding: 1px 7px; font-size: 12px; color: var(--accent-soft); border: 1px solid currentColor; border-radius: 6px; }
+:where(html[data-site-style="reading-room"]) .ts-sheet { box-sizing: border-box; width: min(440px, 100% - 32px); max-height: calc(100vh - 32px); overflow: auto; padding: 20px; color: var(--ink); background: var(--sheet); border: 1px solid var(--panel-border); border-radius: 18px; }
+:where(html[data-site-style="reading-room"]) .ts-sheet::backdrop { background: var(--scrim); }
+:where(html[data-site-style="reading-room"]) .ts-sheet header { display: flex; align-items: flex-start; gap: 12px; }
+:where(html[data-site-style="reading-room"]) .ts-sheet .sheet-heading { flex: 1; min-width: 0; }
+:where(html[data-site-style="reading-room"]) .ts-sheet h2 { margin: 0; font-size: 20px; font-weight: 700; overflow-wrap: anywhere; }
+:where(html[data-site-style="reading-room"]) .ts-sheet .sheet-sub { margin-top: 4px; font: 13.5px/1.4 var(--sans); color: var(--muted); }
+@media (max-width: 767px) {
+  :where(html[data-site-style="reading-room"]) .ts-sheet { inset: auto 0 0; margin: 0; width: 100%; max-width: 100%; max-height: calc(100vh - 60px); border-radius: 22px 22px 0 0; padding: 8px 20px calc(20px + env(safe-area-inset-bottom)); }
+  :where(html[data-site-style="reading-room"]) .ts-sheet::before { content: ''; display: block; width: 38px; height: 5px; margin: 8px auto 6px; background: var(--control-border); border-radius: 3px; }
+}
+:where(html[data-site-style="reading-room"]) .ts-danger,:where(html[data-site-style="reading-room"]) .ts-danger:hover{background:var(--danger-fill);color:var(--on-fill);border:0;border-radius:8px;font-weight:600}
+
+@media (min-width: 768px) {
+  :where(html[data-site-style="reading-room"]) .ts-primary, :where(html[data-site-style="reading-room"]) .ts-primary:hover, :where(html[data-site-style="reading-room"]) .ts-danger, :where(html[data-site-style="reading-room"]) .ts-danger:hover { border-block: 1px solid transparent; background-clip: padding-box; }
+}
+
+
+:where(html[data-site-style="reading-room"]) .ts-scrubber{background-size:var(--scrubber-progress) 4px,100% 4px}
+
+:where(html[data-site-style="reading-room"]) .ts-timeline-scrubber{position:relative;touch-action:none;background:none}
+:where(html[data-site-style="reading-room"]) .ts-timeline-scrubber::before{content:'';position:absolute;left:0;right:0;top:20px;height:4px;border-radius:4px;background:linear-gradient(to right,var(--accent) var(--scrubber-progress),var(--control-border) var(--scrubber-progress))}
+:where(html[data-site-style="reading-room"]) .ts-timeline-thumb{position:absolute;left:clamp(0px,var(--scrubber-progress),calc(100% - 12px));top:16px;width:12px;height:12px;border-radius:50%;background:var(--accent)}
+:where(html[data-site-style="reading-room"]) .ts-timeline-preview{position:absolute;bottom:48px;left:50%;transform:translateX(-50%);width:max-content;max-width:240px;text-align:center;padding:8px 12px;border:1px solid var(--player-border);border-radius:12px;background:var(--sheet);color:var(--ink);box-shadow:0 4px 12px var(--shadow);font:13px/1.6 var(--sans);pointer-events:none;z-index:2}
+:where(html[data-site-style="reading-room"]) .ts-timeline-preview small{display:block;font-size:12px;color:var(--muted)}
+:where(html[data-site-style="reading-room"]) .ts-timeline-scrubber[aria-disabled=true]{cursor:default;opacity:.5}
+
+:where(html[data-site-style="reading-room"]) .ts-sheet .sheet-sub.book{font:15px/1.4 var(--serif);color:var(--ink-2)}
+
+:where(html[data-site-style="orbit-glass"]) .ts-scrubber { appearance: none; width: 100%; min-width: 44px; height: 44px; margin: 0; cursor: pointer; background: linear-gradient(var(--accent),var(--accent)) left center no-repeat, linear-gradient(var(--control-border),var(--control-border)) left center no-repeat; }
+:where(html[data-site-style="orbit-glass"]) .ts-scrubber::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: var(--accent); }
+:where(html[data-site-style="orbit-glass"]) .ts-tag { display: inline-block; padding: 1px 7px; font-size: 12px; color: var(--accent-soft); border: 1px solid currentColor; border-radius: 6px; }
+:where(html[data-site-style="orbit-glass"]) .ts-sheet { box-sizing: border-box; width: min(440px, 100% - 32px); max-height: calc(100vh - 32px); overflow: auto; padding: 20px; color: var(--ink); background: var(--sheet); border: 1px solid var(--panel-border); border-radius: 18px; }
+:where(html[data-site-style="orbit-glass"]) .ts-sheet::backdrop { background: var(--scrim); }
+:where(html[data-site-style="orbit-glass"]) .ts-sheet header { display: flex; align-items: flex-start; gap: 12px; }
+:where(html[data-site-style="orbit-glass"]) .ts-sheet .sheet-heading { flex: 1; min-width: 0; }
+:where(html[data-site-style="orbit-glass"]) .ts-sheet h2 { margin: 0; font-size: 20px; font-weight: 700; overflow-wrap: anywhere; }
+:where(html[data-site-style="orbit-glass"]) .ts-sheet .sheet-sub { margin-top: 4px; font: 13.5px/1.4 var(--sans); color: var(--muted); }
+@media (max-width: 767px) {
+  :where(html[data-site-style="orbit-glass"]) .ts-sheet { inset: auto 0 0; margin: 0; width: 100%; max-width: 100%; max-height: calc(100vh - 60px); border-radius: 22px 22px 0 0; padding: 8px 20px calc(20px + env(safe-area-inset-bottom)); }
+}
+
+
+:where(html[data-site-style="orbit-glass"]) .ts-scrubber{background-size:var(--scrubber-progress) 4px,100% 4px}
+
+:where(html[data-site-style="orbit-glass"]) .ts-timeline-scrubber{position:relative;touch-action:none;background:none}
+:where(html[data-site-style="orbit-glass"]) .ts-timeline-scrubber::before{content:'';position:absolute;left:0;right:0;top:20px;height:4px;border-radius:4px;background:linear-gradient(to right,var(--accent) var(--scrubber-progress),var(--control-border) var(--scrubber-progress))}
+:where(html[data-site-style="orbit-glass"]) .ts-timeline-thumb{position:absolute;left:clamp(0px,var(--scrubber-progress),calc(100% - 12px));top:16px;width:12px;height:12px;border-radius:50%;background:var(--accent)}
+:where(html[data-site-style="orbit-glass"]) .ts-timeline-preview{position:absolute;bottom:48px;left:50%;transform:translateX(-50%);width:max-content;max-width:240px;text-align:center;padding:8px 12px;border:1px solid var(--player-border);border-radius:12px;background:var(--sheet);color:var(--ink);box-shadow:0 4px 12px var(--shadow);font:13px/1.6 var(--sans);pointer-events:none;z-index:2}
+:where(html[data-site-style="orbit-glass"]) .ts-timeline-preview small{display:block;font-size:12px;color:var(--muted)}
+:where(html[data-site-style="orbit-glass"]) .ts-timeline-scrubber[aria-disabled=true]{cursor:default;opacity:.5}
+
+:where(html[data-site-style="orbit-glass"]) .ts-sheet .sheet-sub.book{font:15px/1.4 var(--serif);color:var(--ink-2)}
+:where(html[data-site-style="orbit-glass"]) .ts-button,:where(html[data-site-style="orbit-glass"]) .ts-switch,:where(html[data-site-style="orbit-glass"]) .ts-segmented label>span {
+  display:inline-flex; align-items:center; justify-content:center;
+  min-width:44px; min-height:44px; gap:7px;
+  color:var(--ink); font:500 14px/1.45 var(--sans); cursor:pointer;
+}
+:where(html[data-site-style="orbit-glass"]) .ts-button {
+  padding:8px 17px; border:1px solid var(--panel-border); border-radius:999px;
+  background:var(--glint),var(--hover); box-shadow:inset 0 1px var(--rim);
+  transition:transform .32s var(--spring),box-shadow .24s,background-color .2s;
+  text-align:center; overflow-wrap:anywhere;
+}
+:where(html[data-site-style="orbit-glass"]) .ts-button:not(:disabled):hover { background-color:var(--selected); box-shadow:var(--lens); }
+:where(html[data-site-style="orbit-glass"]) .ts-button:not(:disabled):active,:where(html[data-site-style="orbit-glass"]) .ts-switch:active span { transform:scale(.94); transition-duration:.1s; }
+:where(html[data-site-style="orbit-glass"]) .ts-primary,:where(html[data-site-style="orbit-glass"]) .ts-danger { background:var(--accent-fill); color:var(--on-fill); border-color:transparent; font-weight:600; box-shadow:0 4px 16px var(--shadow),inset 0 -2px 4px var(--control-box-shadow); }
+:where(html[data-site-style="orbit-glass"]) .ts-primary:not(:disabled):hover { background:var(--accent-fill-hover); box-shadow:0 4px 22px var(--accent-tint); }
+:where(html[data-site-style="orbit-glass"]) .ts-danger,:where(html[data-site-style="orbit-glass"]) .ts-danger:not(:disabled):hover { background:var(--danger-fill); color:white; }
+:where(html[data-site-style="orbit-glass"]) .ts-icon { padding:0; background:none; border:0; box-shadow:none; }
+:where(html[data-site-style="orbit-glass"]) .ts-icon:not(:disabled):hover { background:var(--hover); box-shadow:none; }
+:where(html[data-site-style="orbit-glass"]) .ts-icon[aria-pressed=true] { background:var(--accent-tint); color:var(--accent-soft); }
+:where(html[data-site-style="orbit-glass"]) .ts-button[aria-busy=true] { cursor:progress; animation:og-breathe 1.6s ease-in-out infinite alternate; }
+@keyframes og-breathe { to { box-shadow:0 0 18px var(--accent-tint),inset 0 1px 5px var(--rim); } }
+:where(html[data-site-style="orbit-glass"]) .ts-switch { gap:10px; padding:0; border:0; background:transparent; }
+:where(html[data-site-style="orbit-glass"]) .ts-switch span {
+  flex:none; width:46px; height:28px; padding:3px; border-radius:16px;
+  background:var(--control-border); box-shadow:inset 0 2px 4px var(--control-box-shadow-2);
+  transition:background .24s, transform .3s var(--spring);
+}
+:where(html[data-site-style="orbit-glass"]) .ts-switch span::after {
+  content:''; display:block; width:22px; height:22px; border-radius:50%;
+  background:linear-gradient(150deg,white 30%,var(--control-track));
+  box-shadow:0 2px 6px var(--control-box-shadow-3),inset 0 0 2px white;
+  transition:transform .36s var(--spring);
+}
+:where(html[data-site-style="orbit-glass"]) .ts-switch[aria-checked=true] span { background:var(--control-selected); }
+:where(html[data-site-style="orbit-glass"]) .ts-switch[aria-checked=true] span::after { transform:translateX(18px); }
+:where(html[data-site-style="orbit-glass"]) .ts-segmented {
+  position:relative; display:inline-flex; flex-wrap:wrap; padding:4px; border-radius:22px;
+  background:var(--hover); box-shadow:inset 0 0 0 1px var(--hairline);
+}
+:where(html[data-site-style="orbit-glass"]) .ts-segmented label { position:relative; }
+:where(html[data-site-style="orbit-glass"]) .ts-segmented input { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; cursor:pointer; }
+:where(html[data-site-style="orbit-glass"]) .ts-segmented label>span { padding:0 13px; border-radius:20px; color:var(--muted); transition:color .2s; }
+:where(html[data-site-style="orbit-glass"]) .ts-segmented input:disabled+span { opacity:.5; cursor:not-allowed; }
+:where(html[data-site-style="orbit-glass"]) .ts-segmented input:checked+span { color:var(--ink); font-weight:600; }
+:where(html[data-site-style="orbit-glass"]) .ts-segmented[data-measured]::before,:where(html[data-site-style="orbit-glass"]) .ts-segmented:not([data-measured]) input:checked+span {
+  background:var(--glint),var(--selected); box-shadow:var(--lens);
+}
+:where(html[data-site-style="orbit-glass"]) .ts-segmented[data-measured]::before {
+  content:""; position:absolute; top:0; left:0; width:var(--w); height:var(--h);
+  transform:translate(var(--x),var(--y)); border-radius:20px;
+}
+:where(html[data-site-style="orbit-glass"]) .ts-segmented[data-sliding]::before {
+  transition:transform .4s var(--spring),width .32s var(--ease),height .32s var(--ease);
+}
+:where(html[data-site-style="orbit-glass"]) .ts-segmented input:focus-visible+span { outline:3px solid var(--focus); outline-offset:2px; }
+:where(html[data-site-style="orbit-glass"]) .ts-scrubber::-webkit-slider-thumb {
+  appearance:none; width:26px; height:18px; border-radius:99px; background:linear-gradient(var(--control-thumb),var(--control-idle));
+  box-shadow:0 2px 8px var(--control-box-shadow-4),inset 0 0 1px var(--control-box-shadow-5); transition:transform .3s var(--spring);
+}
+:where(html[data-site-style="orbit-glass"]) .ts-scrubber:active::-webkit-slider-thumb { transform:scale(1.2); }
+:where(html[data-site-style="orbit-glass"]) .ts-timeline-thumb { transition:transform .28s var(--spring); box-shadow:0 1px 6px var(--control-box-shadow-6); }
+:where(html[data-site-style="orbit-glass"]) .dragging .ts-timeline-thumb { transform:scale(1.6); background:var(--control-thumb); }
+@media(forced-colors:active) {
+  :where(html[data-site-style="orbit-glass"]) .ts-segmented input:checked+span,:where(html[data-site-style="orbit-glass"]) .ts-switch[aria-checked=true] span {outline:2px solid Highlight}
+}

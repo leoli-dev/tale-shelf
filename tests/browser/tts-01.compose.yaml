@@ -1,0 +1,4 @@
+services:
+  api:
+    environment:
+      TALESHELF_ENABLE_FAKE_TTS: '1'

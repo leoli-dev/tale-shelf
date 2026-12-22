@@ -1,0 +1,18 @@
+# 按顺序加载 compose.yaml、compose.storage.yaml，最后加载本文件。
+x-runtime: &runtime
+  image: taleshelf-nas-app:${TALESHELF_RELEASE:?Set TALESHELF_RELEASE to the loaded Git revision}
+  pull_policy: never
+  platform: linux/amd64
+
+services:
+  init-volumes: *runtime
+  migrate:
+    <<: *runtime
+    build: !reset null
+  api: *runtime
+  worker: *runtime
+  gateway:
+    image: taleshelf-nas-gateway:${TALESHELF_RELEASE:?Set TALESHELF_RELEASE to the loaded Git revision}
+    pull_policy: never
+    platform: linux/amd64
+    build: !reset null

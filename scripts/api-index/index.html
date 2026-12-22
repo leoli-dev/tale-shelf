@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>TaleShelf · HTTP API 速查</title>
+    <link rel="icon" href="data:image/svg+xml;base64,BRAND_SVG" />
+    <!-- STYLE -->
+  </head>
+  <body>
+    <header class="top">
+      <div class="wrap">
+        <img
+          class="brand"
+          width="34"
+          height="34"
+          src="data:image/svg+xml;base64,BRAND_SVG"
+          alt=""
+        /><span class="wordmark">TaleShelf</span><i class="vbar"></i><span class="label">HTTP API</span
+        ><span class="meta">vAPI_VERSION　 /　 OpenAPI OAS_VERSION</span
+        ><span class="safe">离线只读</span>
+      </div>
+    </header>
+    <div class="layout wrap">
+      <aside>
+        <h2>接口分组</h2>
+        <nav aria-label="按用途筛选" class="topics" id="topics"></nav>
+        <button type="button" class="schemaBtn" id="schemas">数据结构 ↗</button>
+      </aside>
+      <main>
+        <h1>接口速查 <code>/api/v1</code></h1>
+        <p class="intro">
+          先用 <button class="inline" id="start">GET /auth/session</button> 取得会话。写入请求需要匹配的
+          Cookie、Origin 和 X-CSRF-Token。
+        </p>
+        <div class="tools">
+          <label class="search"
+            ><svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              aria-hidden="true"
+            >
+              <circle cx="10" cy="10" r="7"></circle>
+              <path d="M15.5 15.5L21 21"></path></svg
+            ><input
+              type="search"
+              id="q"
+              spellcheck="false"
+              autocomplete="off"
+              aria-label="搜索接口"
+              placeholder="搜索路径、中文用途、操作名或状态码"
+            /><kbd>/</kbd></label
+          >
+          <select id="topicsMini" aria-label="接口分组" class="mobile"></select>
+          <select id="methods" aria-label="请求方法">
+            <option value="">全部方法</option>
+            <option>GET</option>
+            <option>POST</option>
+            <option>PUT</option>
+            <option>PATCH</option>
+            <option>DELETE</option>
+            <option>HEAD</option></select
+          ><button class="reset" id="reset">重置</button>
+        </div>
+        <div class="status">
+          <span id="count" aria-live="polite"></span><button id="modelOpen">查看全部数据结构 ↗</button>
+        </div>
+        <div id="groups"></div>
+        <noscript>启用浏览器本地脚本后即可搜索。此页面不会连接任何服务器。</noscript>
+        <footer>
+          本页只供查阅，未连接实例。中文索引按当前 API 整理，字段与响应取自 api/openapi.yaml。<br />OpenAPI
+          SHA-256 · SPEC_HASH
+          <details>
+            <summary>查看版权声明和 LICENSE_ID 许可证</summary>
+            <pre>PROJECT_NOTICE</pre>
+            <pre lang="en">LICENSE_TEXT</pre>
+          </details>
+        </footer>
+      </main>
+    </div>
+    <dialog id="schemaDialog" aria-labelledby="dialogTitle">
+      <div class="dialogtop">
+        <h2 id="dialogTitle">数据结构</h2>
+        <button id="closeDialog">关闭 ✕</button>
+      </div>
+      <select id="modelSelect" aria-label="选择数据结构"></select>
+      <div id="modelBody"></div>
+    </dialog>
+    <!-- SOURCE -->
+    <!-- LABELS -->
+    <!-- SCRIPT -->
+  </body>
+</html>

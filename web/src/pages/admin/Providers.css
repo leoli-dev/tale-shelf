@@ -1,0 +1,12 @@
+.providers-intro { font-size: 13.5px; color: var(--muted); margin: -4px 0 18px; line-height: 1.65; }
+.providers-empty { margin-top: 14px; color: var(--muted); font-size: 13.5px; }
+.providers-list { margin-top: 12px; }
+.providers .p0-prow .side { font-size: 12.5px; color: var(--muted); text-align: right; min-width: 120px; }
+.providers .p0-prow b { overflow-wrap: anywhere; }
+.providers .p0-prow > .ui-icon { flex: none; }
+.providers .p0-prow .p0-chip { flex: none; }
+.providers .p0-prow .providers-mobile-count { display:none; }
+@media(max-width:767px){.providers .p0-prow .side{display:none}.providers .p0-prow{gap:16px;padding-left:12px;padding-right:12px}}
+@media(max-width:767px){.providers .p0-prow .providers-mobile-count{display:block}}
+
+.providers-tts{margin-top:0;padding:22px 24px}.providers-tts>h2{margin-top:0}

@@ -1,0 +1,107 @@
+.bt-scope {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.bt-scope .ts-segmented {
+  align-self: flex-start;
+}
+.bt-scope .ts-segmented span {
+  font-size: 14px;
+}
+.bt-scope .ts-segmented input:disabled + span {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+.bt-scope-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  font-size: 14px;
+}
+.bt-scope-line .grow {
+  flex: 1;
+  min-width: 0;
+}
+.bt-scope-line > span {
+  flex: 1;
+  min-width: 0;
+}
+.bt-link {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--accent-soft);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+  min-height: 0;
+  flex-shrink: 0;
+}
+.bt-link:hover {
+  text-decoration: underline;
+}
+.bt-models .p0-choice {
+  min-height: 48px;
+}
+.p0-help.bt-indent {
+  margin: -6px 0 0 28px;
+}
+
+/* 底部摘要（role="status"，aria-live="polite"；请求 POST …/generate-batch/preview 的结果） */
+.bt-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--hover);
+  font-variant-numeric: tabular-nums;
+}
+.bt-summary b {
+  font-size: 14px;
+  font-weight: 600;
+}
+.bt-summary span {
+  font-size: 12.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+/* 排除明细（已有当前版本音频 / 已在生成队列中，分开写，各自为 0 时省略） */
+.bt-summary span.ex {
+  color: var(--ink-2);
+}
+.bt-summary.warn {
+  background: color-mix(in srgb, var(--warn) 13%, transparent);
+}
+.bt-summary.warn b {
+  color: var(--warn);
+}
+.bt-summary.loading b {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.batch-sheet .foot > button {
+  margin-top: 12px;
+}
+.batch-sheet .p0-select {
+  height: 48px;
+  width: 100%;
+}
+.batch-sheet .p0-help {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+@media (max-width: 767px) {
+  .bt-scope .ts-segmented {
+    align-self: stretch;
+  }
+  .bt-scope .ts-segmented label {
+    flex: 1;
+  }
+  .bt-scope .ts-segmented span {
+    width: 100%;
+  }
+}

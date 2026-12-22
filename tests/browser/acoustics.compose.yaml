@@ -1,0 +1,16 @@
+# Only for a fresh, disposable Compose project. See docs/tts-and-playback.md.
+services:
+  api:
+    environment:
+      TALESHELF_BOOTSTRAP_ADMIN_PASSWORD: ${ACOUSTIC_TEST_PASSWORD:?Set a disposable password}
+  acoustic-seed:
+    profiles: [fixture]
+    image: taleshelf-ci-rust:1.88.0
+    network_mode: none
+    read_only: true
+    user: '10001:10001'
+    command: [python3, -I, /fixture.py]
+    volumes:
+      - state:/fixture/state
+      - media:/fixture/media
+      - ./tests/browser/acoustics.py:/fixture.py:ro

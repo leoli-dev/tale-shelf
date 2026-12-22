@@ -1,0 +1,26 @@
+import { Reviews } from './pages/reviews/Reviews';
+import { Queue } from './pages/queue/Queue';
+import { Library } from './pages/library/Library';
+import { BookPage } from './pages/book/BookPage';
+import { SectionPage } from './pages/section/SectionPage';
+import { Trash } from './pages/trash/Trash';
+import { patterns,matchPattern } from './route-patterns';
+import { Users } from './pages/admin/Users';
+import {Resources} from './pages/admin/Resources';
+import {Backups} from './pages/admin/Backups';
+import {Providers} from './pages/admin/Providers';
+import {ProviderDetail} from './pages/admin/ProviderDetail';
+import {Settings} from './pages/settings/Settings';
+import {Bookmarks} from './pages/bookmarks/Bookmarks';
+import {ReferenceVoices} from './pages/voices/ReferenceVoices';
+import { ImportPlan } from './pages/import/ImportPlan';
+import { ImportReview } from './pages/import/ImportReview';
+import { AddSection } from './pages/import/AddSection';
+import type { Book } from './features/library/data';
+import type { ComponentType, RefObject } from 'react';
+import type { AuthController } from './auth/controller';
+import type { createApiClient } from './api/client';
+export type RouteProps={params:Record<string,string>;api:ReturnType<typeof createApiClient>;auth:AuthController;message?:string;actor:string;headerActions?:HTMLElement|null;readerSidebar?:HTMLElement|null;bookPreview?:RefObject<Book|null>;onNotFound?:()=>void};
+const components:Record<string,ComponentType<RouteProps>>={resources:Resources,backups:Backups,queue:Queue,reviews:Reviews,library:Library,book:BookPage,section:SectionPage,trash:Trash,settings:Settings,bookmarks:Bookmarks,voices:ReferenceVoices,'import-new':ImportPlan,'import-review':ImportReview,'add-section':AddSection,users:Users,providers:Providers,provider:ProviderDetail};
+export const routes=patterns.map(route=>({...route,component:components[route.key],admin:['users','providers','provider','resources','backups'].includes(route.key)}));
+export function matchRoute(pathname:string){const found=matchPattern(pathname);return found?{...found,component:components[found.key],admin:['users','providers','provider','resources','backups'].includes(found.key)}:null;}

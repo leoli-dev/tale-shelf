@@ -1,0 +1,14 @@
+.quality-link.ts-button{align-self:flex-start;max-width:100%;height:auto;min-height:36px;white-space:normal;overflow-wrap:anywhere}
+.quality-sheet .body{overflow-wrap:anywhere;font-size:14px;line-height:1.6}
+.quality-sheet section{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);padding-block:16px;border-bottom:1px solid var(--hairline)}
+.quality-sheet section :is(h3,p,.p0-label,.p0-check){margin:0}
+.quality-sheet section p{color:var(--ink-2)}
+.quality-sheet .p0-check input{flex:none}
+.quality-sheet :is(audio,select){display:block;width:100%;min-width:0;margin-top:6px}
+.quality-sheet summary{cursor:pointer;min-height:44px;color:var(--accent-soft)}
+.quality-buttons{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
+.quality-sheet .foot [role=alert]{color:var(--warn);margin:0 0 8px;overflow-wrap:anywhere}
+@media(max-width:767px),(pointer:coarse){
+ .quality-link.ts-button,.quality-sheet :is(.ts-button,.p0-select,.rv-option-radio,.ts-segmented label){min-height:44px}
+}
+@media(max-width:480px){.quality-buttons>button{flex:1 1 auto}}

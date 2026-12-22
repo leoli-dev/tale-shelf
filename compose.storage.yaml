@@ -1,0 +1,42 @@
+# Linux 部署时显式指定宿主机目录，变量见 .env.example。
+# docker compose -f compose.yaml -f compose.storage.yaml up -d --wait
+services:
+  init-volumes:
+    volumes:
+      - &state
+        type: bind
+        source: ${TALESHELF_STATE_DIR:?Set TALESHELF_STATE_DIR in .env}
+        target: /data/state
+        bind: { create_host_path: false }
+      - &media
+        type: bind
+        source: ${TALESHELF_MEDIA_DIR:?Set TALESHELF_MEDIA_DIR in .env}
+        target: /data/media
+        bind: { create_host_path: false }
+      - &backups
+        type: bind
+        source: ${TALESHELF_BACKUP_DIR:?Set TALESHELF_BACKUP_DIR in .env}
+        target: /data/backups
+        bind: { create_host_path: false }
+  migrate:
+    volumes:
+      - *state
+  api:
+    environment:
+      TALESHELF_BOOTSTRAP_ADMIN_PASSWORD: ${TALESHELF_BOOTSTRAP_ADMIN_PASSWORD:-}
+    volumes:
+      - *state
+      - *media
+      - *backups
+      - &secrets
+        type: bind
+        source: ${TALESHELF_SECRETS_DIR:?Set TALESHELF_SECRETS_DIR in .env}
+        target: /run/secrets
+        read_only: true
+        bind: { create_host_path: false }
+  worker:
+    volumes:
+      - *state
+      - *media
+      - *backups
+      - *secrets

@@ -1,0 +1,111 @@
+.p0-job { display: flex; align-items: center; gap: 20px; padding: 12px; border-bottom: 1px solid var(--hairline); border-radius: 10px; }
+.p0-job:hover { background: var(--hover); }
+.p0-job > .p0-handle, .p0-job > .slot { width: 44px; flex: none; margin-right: -14px; }
+.p0-job .what { flex: 1; min-width: 0; display: flex; align-items: center; gap: 14px; }
+.p0-job .what img { width: 34px; height: 54px; object-fit: cover; border-radius: 2px; flex: none; }
+.p0-job .what div { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.p0-job .what b { font: 600 15px/1.35 var(--serif); color: var(--ink); overflow-wrap: anywhere; }
+.p0-job .what small { font-size: 12.5px; color: var(--muted); }
+.p0-job .status { width: 220px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.p0-job .status .line { display: flex; justify-content: space-between; gap: 8px; }
+.p0-job .status .s { color: var(--accent-soft); font-weight: 600; }
+.p0-job .status .s.warn { color: var(--warn); }
+.p0-job .status .s.done { color: var(--ink); }
+.p0-job .status small { font-size: 12px; color: var(--muted); }
+.p0-job .voice { width: 150px; font-size: 13px; color: var(--ink-2); display: flex; flex-direction: column; gap: 2px; }
+.p0-job .voice small { color: var(--muted); font-size: 12px; }
+.p0-job .ops { width: 132px; display: flex; justify-content: flex-end; gap: 6px; }
+.p0-job .what .book-cover {width:34px;height:54px;border-radius:2px;flex:none;}
+.p0-job .status .s .ui-icon {width:14px;height:14px;}
+.p0-job.picked {background:var(--selected);box-shadow:inset 3px 0 var(--accent);}
+.p0-job.drop-after {box-shadow:inset 0 -3px var(--accent);}
+:root:not([data-theme="dark"]) .p0-job:is(:hover,.picked) .status .s.warn {color:color-mix(in srgb,var(--warn) 90%,var(--ink));}
+.p0-job .p0-small {min-height:44px;padding:0 10px;font-size:12.5px;font-weight:600;border-radius:8px;}
+@media(max-width:1023px){
+ .queue-page .p0-job {flex-wrap:wrap;gap:10px 14px;}
+ .queue-page .p0-job .slot {display:none;}
+ .queue-page .p0-job > .p0-handle {margin-right:-10px;}
+ .queue-page .p0-job .what {flex:1 1 calc(100% - 60px);}
+ .queue-page .p0-job .slot + .what {flex-basis:100%;}
+ .queue-page .p0-job .status {width:auto;flex:1;}
+ .queue-page .p0-job .voice {display:none;}
+ .queue-page .p0-job .ops {width:auto;}
+}
+.queue-play-hit.ts-button{width:44px;height:44px;min-width:44px;padding:0}
+.queue-play-circle{display:grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--hover);color:var(--ink)}
+.queue-play-circle .ui-icon{width:15px;height:15px}
+
+
+
+:where(html[data-site-style="orbit-glass"]) .p0-job .book-cover-shelf{padding:3px 3px 0}:where(html[data-site-style="orbit-glass"]) .p0-job .book-cover-shelf .cover-title{font-size:12px;padding:2px 1px}
+
+.queue-page .p0-job {display:grid;grid-template-columns:36px minmax(12em,1fr) 210px 170px 116px;align-items:center;gap:14px;min-height:52px;padding:6px 8px;border:0}
+.queue-page .p0-job > .p0-handle,.queue-page .p0-job > .slot {width:36px;height:36px;margin:0}
+.queue-page .p0-job > .slot {display:grid;place-items:center end;font-size:12.5px;color:var(--muted)}
+.queue-page .p0-job .status,.queue-page .p0-job .voice,.queue-page .p0-job .ops {width:auto;min-width:0}
+.queue-page .p0-job .what {min-width:0}
+.queue-page .p0-job .what div {width:100%}
+.queue-page .queue-section-link {font:15px/1.4 var(--serif);color:var(--ink);text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;min-width:0}
+.queue-page .what small {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.queue-page .what small a {color:inherit;text-decoration:none}
+.queue-page .what a:hover {text-decoration:underline}
+.queue-page .voice {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.queue-page .voice small {overflow:hidden;text-overflow:ellipsis}
+.queue-page .p0-job .status .line {min-width:0}
+.queue-page .p0-job .status small {overflow-wrap:anywhere}
+.queue-page .bt-member .what {display:flex;flex-direction:column;min-width:0}
+@media(max-width:1023px){.queue-page .p0-job{grid-template-columns:30px minmax(12em,1fr) 180px 104px}.queue-page .p0-job .voice{display:none}}
+@media(max-width:767px){.queue-page .p0-job{grid-template-columns:26px minmax(0,1fr) auto;gap:6px 10px}.queue-page .p0-job .what{grid-column:2;grid-row:1;min-width:0}.queue-page .p0-job .status{grid-column:2;grid-row:2}.queue-page .p0-job .ops{grid-column:3;grid-row:1/3;flex-direction:column}.queue-page .p0-job > .slot,.queue-page .p0-job > .p0-handle{width:26px;grid-column:1;grid-row:1}.queue-page .p0-job .what small{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}}
+@container (max-width:840px){.queue-page .p0-job{grid-template-columns:30px minmax(0,1fr) 180px 104px}.queue-page .p0-job .voice{display:none}}
+@container (max-width:600px){.queue-page .p0-job{grid-template-columns:26px minmax(0,1fr) auto;gap:6px 10px}.queue-page .p0-job .what{grid-column:2;grid-row:1}.queue-page .p0-job .status{grid-column:2;grid-row:2}.queue-page .p0-job .ops{grid-column:3;grid-row:1/3;flex-direction:column}.queue-page .p0-job > .slot,.queue-page .p0-job > .p0-handle{width:26px;grid-column:1;grid-row:1}}
+.queue-page .p0-job .status .s.paused {color:var(--muted)}
+@media(max-width:767px){.queue-page .p0-job .ops{flex-direction:row}}
+@container (max-width:600px){.queue-page .p0-job .ops{flex-direction:row}}
+/* Queue metadata uses the governed secondary color over dark panel states. */
+:root[data-theme="dark"] .queue-page .p0-job :is(.what small,.status small,.voice small,.status .s.paused,.slot){color:var(--ink-2)}
+
+/* Keep the model visible when multiple renditions share a section title. */
+.queue-page .bt-batches > .p0-job {
+  grid-template-columns:36px minmax(0,1fr) 18% 24% 182px;
+  gap:16px;
+  padding:18px 16px;
+  border-radius:0;
+}
+.queue-page .bt-batches .slot {place-items:center}
+.queue-page .bt-batches .slot .ui-icon {width:18px;height:18px}
+.queue-page .bt-batches .queue-section-link {font-size:17px;font-weight:600}
+.queue-page .bt-batches .voice {display:flex;gap:4px;font-size:14px;color:var(--ink)}
+.queue-page .p0-job .voice > span {overflow:hidden;text-overflow:ellipsis}
+.queue-page .bt-batches .status .line {flex-wrap:wrap;gap:2px 8px}
+.queue-page .bt-batches [data-status="paused"] .p0-progress span {background:var(--muted)}
+.queue-page .bt-batches .ops {align-items:center;flex-wrap:wrap}
+.queue-page .bt-batches .ops .quality-link {
+  color:var(--accent);
+  background:var(--accent-tint);
+  border-color:transparent;
+  align-self:center;
+}
+.queue-page .bt-batches .ops .quality-link:hover {text-decoration:underline}
+.queue-page .bt-batches .ops .quality-link + button:not(:hover) {
+  background:transparent;
+  border-color:transparent;
+  color:var(--muted);
+}
+@container (max-width:860px) {
+  .queue-page .bt-batches > .p0-job {
+    grid-template-columns:36px minmax(0,1fr) minmax(182px,30%);
+    gap:12px;
+  }
+  .queue-page .bt-batches > .p0-job > :is(.slot,.p0-handle) {grid-area:1/1}
+  .queue-page .bt-batches .what {grid-area:1/2}
+  .queue-page .bt-batches .voice {grid-area:2/2}
+  .queue-page .bt-batches .status {grid-area:1/3}
+  .queue-page .bt-batches .ops {grid-area:2/3;flex-direction:row}
+}
+@container (max-width:500px) {
+  .queue-page .bt-batches > .p0-job {grid-template-columns:32px minmax(0,1fr);padding:14px 12px;gap:10px}
+  .queue-page .bt-batches .status {grid-area:3/1/4/-1}
+  .queue-page .bt-batches .ops {grid-area:4/1/5/-1;justify-content:flex-start}
+  .queue-page .bt-batches .voice {flex-direction:row;align-items:baseline;flex-wrap:wrap;gap:0 8px}
+  .queue-page .bt-batches .what small {white-space:normal;overflow-wrap:anywhere}
+}

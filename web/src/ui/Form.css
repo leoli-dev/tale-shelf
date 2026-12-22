@@ -1,0 +1,24 @@
+.p0-label { display: block; margin: 20px 0 8px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.p0-input, .p0-select { width: 100%; height: 48px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--control-border); background: var(--surface); color: var(--ink); font: inherit; font-size: 15px; }
+.p0-help { margin-top: 6px; font-size: 12.5px; color: var(--muted); }
+.row-end { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
+.p0-small { min-height: 32px; padding: 0 10px; font-size: 12.5px; font-weight: 600; border-radius: 8px; }
+.library-form{padding-top:12px}
+.library-form label{display:block;font-size:13px;color:var(--muted);margin:14px 0}
+.library-form input,.library-form select{display:block;width:100%;height:48px;margin-top:8px;padding:0 14px;border:1px solid var(--control-border);border-radius:12px;background:var(--surface);color:var(--ink);font:15px var(--sans)}
+.library-tools{display:flex;flex-wrap:wrap;gap:8px;margin-top:20px}
+
+
+
+:where(html[data-site-style="orbit-glass"]) :where(.p0-main,.ts-sheet,.p0-header) :is(input:not([type=checkbox],[type=radio],[type=range],[type=file]),select,textarea):not([hidden]) {
+  color:var(--ink); background-color:var(--field); border-color:var(--panel-border);
+  border-radius:15px; box-shadow:inset 0 1px 3px var(--shadow);
+  transition:border-color .2s,box-shadow .2s;
+}
+:where(html[data-site-style="orbit-glass"]) :where(.p0-main,.ts-sheet,.p0-header) :is(input,select,textarea):focus-visible {
+  outline:2px solid var(--focus); outline-offset:2px;
+}
+:where(html[data-site-style="orbit-glass"]) option {background:var(--sheet);color:var(--ink)}
+@media(max-width:767px) {
+  :where(html[data-site-style="orbit-glass"]) body :is(.p0-main,.ts-sheet,.p0-header) :is(input:not([type=checkbox],[type=radio],[type=range],[type=file]),select,textarea) { font-size:max(16px,1em); }
+}

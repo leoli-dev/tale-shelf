@@ -1,0 +1,4 @@
+.p0-ambient { position: absolute; left: -160px; top: -200px; width: 700px; height: 620px; background-image:var(--cover-image);background-size: cover; background-position: 50% 40%; filter: blur(90px) saturate(1.25); opacity: .45; pointer-events: none; z-index: 0; }
+:root[data-theme="light"] .p0-ambient { opacity: .35; }
+@media(prefers-reduced-transparency:reduce){.p0-ambient{display:none}}
+@supports not (backdrop-filter:blur(1px)){.p0-ambient{display:none}}

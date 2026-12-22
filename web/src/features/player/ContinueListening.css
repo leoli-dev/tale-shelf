@@ -1,0 +1,4 @@
+/* Retain the resolved label's responsive footprint while showing loading copy. */
+.listening-entry[aria-busy=true]{position:relative}
+.listening-entry[aria-busy=true]>span,.listening-entry[aria-busy=true]>.ui-icon{visibility:hidden}
+.listening-entry[aria-busy=true]>.listening-busy-label{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;white-space:nowrap;visibility:visible}

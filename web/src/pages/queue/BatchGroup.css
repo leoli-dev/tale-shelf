@@ -1,0 +1,209 @@
+.bt-batches {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.bt-batch {
+  border: 1px solid var(--hairline);
+  border-radius: 16px;
+  background: var(--panel-surface);
+  backdrop-filter: var(--panel-filter);
+}
+.bt-batch > header {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 220px 150px 150px;
+  align-items: center;
+  gap: 0 20px;
+  padding: 12px 12px 12px 4px;
+}
+.bt-batch .label {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.bt-batch .label b {
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.bt-batch .label small {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.bt-batch .sum {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.bt-batch .sum .line {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bt-batch .sum .s {
+  color: var(--accent-soft);
+  font-weight: 600;
+}
+.bt-batch .sum .s.warn {
+  color: var(--warn);
+}
+.bt-batch .sum .s.done {
+  color: var(--ink);
+}
+/* 已结束但不是全部完成（已取消、部分取消或失败）：次要色，不用对勾 */
+.bt-batch .sum .s.ended {
+  color: var(--muted);
+}
+.bt-batch .sum small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.bt-batch .sum small.warn {
+  color: var(--warn);
+}
+.bt-batch .voice {
+  font-size: 13px;
+  color: var(--ink-2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bt-batch .voice small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.bt-batch .ops {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.bt-batch .toggle .ui-icon {
+  transition: transform 160ms ease-out;
+}
+.bt-batch .toggle[aria-expanded="false"] .ui-icon {
+  transform: rotate(-90deg);
+}
+.bt-members {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 8px;
+  border-top: 1px solid var(--hairline);
+}
+.bt-member {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 220px 150px 150px;
+  align-items: center;
+  gap: 0 20px;
+  min-height: 52px;
+  padding: 6px 12px 6px 4px;
+  border-bottom: 1px solid var(--hairline);
+}
+.bt-member:last-child {
+  border-bottom: 0;
+}
+.bt-member .idx {
+  font-size: 13px;
+  color: var(--muted);
+  text-align: center;
+}
+.bt-member .what {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bt-member .what b {
+  font: 600 15px/1.35 var(--serif);
+  overflow-wrap: anywhere;
+}
+.bt-member .what small {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.bt-member .status {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.bt-member .status .line {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bt-member .status .s {
+  color: var(--accent-soft);
+  font-weight: 600;
+}
+.bt-member .status .s.done {
+  color: var(--ink);
+}
+.bt-member .status .s.warn {
+  color: var(--warn);
+}
+.bt-member .status .s.ended {
+  color: var(--muted);
+  font-weight: 400;
+}
+.bt-member .ops {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.bt-more {
+  display: flex;
+  justify-content: center;
+  padding: 6px 0 2px;
+}
+.bt-jobtag {
+  color: var(--accent-soft);
+  white-space: nowrap;
+}
+
+@container (max-width: 840px) {
+  .bt-batch > header {
+    grid-template-columns: 44px minmax(0, 1fr);
+    gap: 8px 10px;
+    padding: 10px 12px 12px 4px;
+  }
+  .bt-batch .sum {
+    grid-column: 2;
+  }
+  .bt-batch .ops {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+  .bt-batch .voice,
+  .bt-member .gap {
+    display: none;
+  }
+  .bt-member {
+    grid-template-columns: 44px minmax(0, 1fr);
+    gap: 6px 10px;
+    padding: 10px 12px 10px 4px;
+  }
+  .bt-member .status {
+    grid-column: 2;
+  }
+  .bt-member .ops {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+}
+
+.bt-member .status small {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ts-sheet.batch-cancel-dialog .sheet-sub.book { font-family: var(--sans); }
+.bt-batch .label:has(.batch-reorder) {position:relative;padding-right:44px}
+.bt-batch .batch-reorder {position:absolute;right:0;top:0}
+.bt-batch:has(.p0-handle[aria-pressed="true"]) {background:var(--selected)}

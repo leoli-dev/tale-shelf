@@ -1,0 +1,6 @@
+a.audio-download{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-width:36px;min-height:36px;flex:none;border-radius:10px;color:var(--ink);text-decoration:none;font-size:14px;white-space:nowrap}
+a.audio-download:hover,a.audio-download:focus-visible{background:var(--hover);color:var(--accent)}
+a.audio-download:focus-visible{outline:2px solid currentColor}
+.download-versions{display:grid;gap:12px}
+.download-versions>div{display:flex;align-items:center;justify-content:space-between;gap:10px;overflow-wrap:anywhere}
+.download-versions small{display:block;color:var(--muted)}

@@ -1,0 +1,21 @@
+/* Import review inline values transcribed to scoped classes. */
+.import-upload-heading { display:flex;align-items:baseline;gap:12px; }
+.import-upload-heading h2 { flex:1;font-size:22px; }
+.import-upload-heading .num { color:var(--muted);font-size:13px; }
+.import-review .p0-progress { margin-top:10px; }
+.import-review > .p0-card:first-of-type > p { margin-top:10px; }
+.import-review .p0-choices { margin:0 0 12px; }
+.import-issue { grid-template-columns:minmax(0,1fr) auto auto; }
+.import-issue .ts-button { margin-left:10px; }
+.import-ready { grid-template-columns:minmax(0,1fr) auto auto; }
+.import-issue > span,.import-ready > span { overflow-wrap:anywhere; }
+.import-ready .ui-icon { width:14px;height:14px; }
+.import-review .p0-banner li { overflow-wrap:anywhere; }
+
+/* Approved long-failure treatment; unchanged issue cards and action order. */
+.import-issue.failure > .p0-stat { max-width:min(320px,30vw);white-space:normal; }
+@media(max-width:767px){
+ .import-issue.failure { grid-template-columns:minmax(0,1fr) auto; }
+ .import-issue.failure > .serif { grid-column:1 / -1; }
+ .import-issue.failure > .p0-stat { max-width:none; }
+}

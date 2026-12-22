@@ -1,0 +1,29 @@
+.p0-body .reading-paragraph[data-has-bookmark=true],
+.p0-body .reading-paragraph[data-bookmark-active=true],
+.p0-body .reading-paragraph.rl-block,
+.p0-body .reading-paragraph[data-rl-current="true"],
+.p0-body .reading-paragraph:focus-within{position:relative}
+.reading-paragraph>.ts-button{position:absolute;left:-36px;top:0;opacity:0;pointer-events:none;min-width:44px;width:44px;height:44px;min-height:44px;padding:4px;border-radius:0}
+.reading-paragraph>.ts-button:focus-visible{opacity:1;pointer-events:auto;z-index:2}
+@media(hover:hover) and (pointer:fine){
+ .p0-body .reading-paragraph:hover{position:relative}
+ .p0-body:not(:has(.reading-paragraph>.ts-button:focus-visible)) .reading-paragraph:hover>.ts-button,.p0-body:not(:has(.reading-paragraph:hover)):not(:has(.reading-paragraph>.ts-button:focus-visible)) .reading-paragraph[data-bookmark-active=true]>.ts-button{opacity:1;pointer-events:auto;z-index:2}
+}
+@media(hover:none),(pointer:coarse){
+ .reading-paragraph:not([data-bookmark-active=true]):not(:focus-within)>.ts-button{display:none}
+ .p0-body:not(:has(.reading-paragraph>.ts-button:focus-visible)) .reading-paragraph[data-bookmark-active=true]>.ts-button{opacity:1;pointer-events:auto;z-index:2}
+}
+.reading-anchor{background:var(--accent-tint);outline:2px solid var(--accent);border-radius:4px}
+.section-column>.section-main{max-width:var(--reader-width,680px)}
+.section-main .p0-body{font-family:var(--reader-font,var(--serif));font-size:var(--reader-size,18px);line-height:var(--reader-line,1.8)}
+#bookmark-revision>.grow{display:flex;flex-wrap:wrap;gap:10px}
+#bookmark-revision a{display:inline-flex;align-items:center;min-height:44px}
+.reader-settings-sheet textarea,.section-header dialog textarea{width:100%;min-height:100px;background:var(--surface);color:var(--ink);border:1px solid var(--hairline)}
+@media(max-width:767px){.reading-paragraph>.ts-button{left:-20px;min-width:44px;width:44px;padding:4px}.section-header>.ts-button{flex-shrink:0}}
+.reading-paragraph>.ts-button[aria-disabled=true]{cursor:not-allowed}
+.reading-paragraph>.ts-button[aria-disabled=true] .ui-icon{opacity:.5}
+
+
+
+/* Inactive paragraph actions stay in the tab order, inside the reading column. */
+:where(html[data-site-style="orbit-glass"]) .reading-paragraph:not([data-bookmark-active=true]):not(:focus-within):not(:hover)>.ts-button { left:0; }

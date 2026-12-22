@@ -1,0 +1,18 @@
+import {Signal} from '../../ui/Signal';
+import {useEffect,useState} from 'react';
+import {Button} from '../../ui/Button';
+import {Sheet} from '../../ui/Sheet';
+import {Banner} from '../../ui/Banner';
+import {json,message,navigate,type Api} from '../../features/library/data';
+import {readingList,positionUrl,type Bookmark} from '../../features/reading/data';
+import './Bookmarks.css';
+export function Bookmarks({api}:{api:Api}){
+ const [items,setItems]=useState<Bookmark[]>([]),[loading,setLoading]=useState(true),[error,setError]=useState(''),[book,setBook]=useState(''),[editing,setEditing]=useState<Bookmark|null>(null),[busy,setBusy]=useState(false);
+ async function load(){setLoading(true);setError('');try{let cursor:string|null=null;const all:Bookmark[]=[];do{const p:{items:Bookmark[];next_cursor:string|null}=readingList<Bookmark>(await api.request('/bookmarks',{query:{limit:'100',...(cursor?{cursor}:{})}}));all.push(...p.items);cursor=p.next_cursor;}while(cursor);setItems(all);}catch(e){setError(message(e));}finally{setLoading(false);}}
+ useEffect(()=>{void load();},[api]);
+ async function remove(id:string){if(busy)return;setBusy(true);try{await api.request('/bookmarks/{id}',{method:'DELETE',pathParams:{id}});setItems(v=>v.filter(b=>b.id!==id));}catch(e){setError(message(e));}finally{setBusy(false);}}
+ useEffect(()=>{if(book&&!items.some(b=>b.book_id===book))setBook('');},[items,book]);
+ const groups=[...new Map(items.map(v=>[v.book_id,v.book_title])).entries()];
+ const empty=!loading&&!error&&!items.length,filter=groups.some(([id])=>id===book)?book:'';
+ return <div className={`bookmarks-page ${empty?'bookmarks-empty':''}`}>{empty&&<Signal icon="bookmark"/>}<h1 className={empty?'':'sr'}>{!loading&&!error&&!items.length?'还没有书签':'书签'}</h1>{loading?<p role="status">正在读取书签…</p>:error?<Banner kind="warn">{error}<Button onClick={()=>void load()}>重新读取</Button></Banner>:!items.length?<section className="bookmarks-card"><p>阅读时选中一段文字，即可为它添加书签。</p><div className="bookmarks-empty-actions"><Button variant="primary" onClick={()=>navigate('/library')}>去书库选书</Button></div></section>:<><label className="bookmarks-filter">按书筛选<select value={filter} onChange={e=>setBook(e.target.value)}><option value="">全部书籍</option>{groups.map(([id,title])=><option key={id} value={id}>{title}</option>)}</select></label>{groups.filter(([id])=>!filter||id===filter).map(([id,title])=><section className="bookmarks-card" key={id} aria-label={title}><h2><a href={`/books/${id}`}>{title}</a></h2>{items.filter(b=>b.book_id===id).map(b=><article key={b.id}><a className="bookmarks-link" href={positionUrl(b)}><b>{b.note||b.excerpt||b.section_title}</b><small>{b.chapter_title} › {b.section_title}　·　第 {b.revision_number} 版</small></a><div className="bookmarks-actions"><Button disabled={busy} onClick={()=>setEditing(b)}>改备注</Button><Button disabled={busy} onClick={()=>void remove(b.id)}>删除书签</Button></div></article>)}</section>)}</>}<Sheet open={!!editing} onClose={()=>setEditing(null)} closeDisabled={busy} title="改备注">{error&&<p role="alert">{error}</p>}<form onSubmit={e=>{e.preventDefault();if(!editing||busy)return;setBusy(true);void api.request('/bookmarks/{id}',{method:'PATCH',pathParams:{id:editing.id},...json({note:editing.note})}).then(()=>{setItems(v=>v.map(b=>b.id===editing.id?editing:b));setEditing(null);}).catch(e=>setError(message(e))).finally(()=>setBusy(false));}}><label>备注<textarea maxLength={500} value={editing?.note??''} onChange={e=>setEditing(b=>b&&({...b,note:e.target.value}))}/></label><Button variant="primary" type="submit" disabled={busy}>{busy?'正在保存…':'保存备注'}</Button></form></Sheet></div>;
+}

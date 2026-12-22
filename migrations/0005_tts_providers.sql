@@ -1,0 +1,50 @@
+CREATE TABLE tts_providers (
+ id TEXT PRIMARY KEY,
+ kind TEXT NOT NULL CHECK(kind IN ('minimax','xai','voicestudio','fake')),
+ label TEXT NOT NULL CHECK(length(label) BETWEEN 1 AND 80),
+ base_url TEXT NOT NULL,
+ secret_envelope BLOB,
+ settings_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(settings_json)),
+ max_concurrency INTEGER NOT NULL CHECK(max_concurrency BETWEEN 1 AND 16),
+ chunk_chars INTEGER NOT NULL CHECK(chunk_chars BETWEEN 100 AND 20000),
+ request_timeout_s INTEGER NOT NULL CHECK(request_timeout_s BETWEEN 10 AND 1800),
+ enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+ health_status TEXT NOT NULL DEFAULT 'unknown' CHECK(health_status IN ('unknown','ok','offline','auth_failed','error')),
+ health_message TEXT,
+ health_checked_at_ms INTEGER,
+ catalog_refreshed_at_ms INTEGER,
+ catalog_error TEXT,
+ version INTEGER NOT NULL DEFAULT 1,
+ created_at_ms INTEGER NOT NULL,
+ updated_at_ms INTEGER NOT NULL
+) STRICT;
+CREATE TABLE tts_models (
+ id TEXT PRIMARY KEY,
+ provider_id TEXT NOT NULL REFERENCES tts_providers(id) ON DELETE CASCADE,
+ model_key TEXT NOT NULL CHECK(length(model_key) BETWEEN 1 AND 120),
+ display_name TEXT NOT NULL,
+ enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)),
+ sort_order INTEGER NOT NULL DEFAULT 0,
+ default_voice_key TEXT,
+ capabilities_json TEXT NOT NULL CHECK(json_valid(capabilities_json)),
+ option_schema_json TEXT NOT NULL CHECK(json_valid(option_schema_json)),
+ default_options_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(default_options_json)),
+ present INTEGER NOT NULL DEFAULT 1 CHECK(present IN (0,1)),
+ created_at_ms INTEGER NOT NULL,
+ updated_at_ms INTEGER NOT NULL,
+ UNIQUE(provider_id,model_key)
+) STRICT;
+CREATE TABLE tts_voices (
+ id TEXT PRIMARY KEY,
+ provider_id TEXT NOT NULL REFERENCES tts_providers(id) ON DELETE CASCADE,
+ model_key TEXT NOT NULL DEFAULT '',
+ voice_key TEXT NOT NULL CHECK(length(voice_key) BETWEEN 1 AND 200),
+ display_name TEXT NOT NULL,
+ language TEXT,
+ gender TEXT,
+ description TEXT,
+ kind TEXT NOT NULL CHECK(kind IN ('builtin','cloned','designed','profile','manual')),
+ present INTEGER NOT NULL DEFAULT 1 CHECK(present IN (0,1)),
+ updated_at_ms INTEGER NOT NULL,
+ UNIQUE(provider_id,model_key,voice_key)
+) STRICT;

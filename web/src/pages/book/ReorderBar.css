@@ -1,0 +1,6 @@
+.book-reorder-bar { position: sticky; top: var(--shell-header-height,60px); z-index: 3; display: flex; align-items: center; gap: 12px; margin: 22px 0 0; padding: 10px 10px 10px 16px; border-radius: 14px; background: linear-gradient(var(--accent-tint), var(--accent-tint)), var(--surface); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); font-size: 13.5px; }
+.book-reorder-bar .ui-icon { color: var(--accent-soft); flex: none; }
+.book-reorder-bar .grow { flex: 1; min-width: 0; }
+.book-reorder-bar b { font-weight: 600; }
+.book-reorder-bar small { display: block; font-size: 12.5px; color: var(--muted); }
+@media(max-width:767px){.book-reorder-bar { flex-wrap: wrap; }.book-reorder-bar .grow { flex: 1 0 calc(100% - 32px); }.book-reorder-bar>.ts-button:first-of-type { margin-left: auto; }}

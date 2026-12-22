@@ -1,0 +1,22 @@
+.ts-sheet.preset-sheet.sheet { height:min(860px,calc(100vh - 32px)); }
+.preset-sheet fieldset { border:0; padding:0; margin:0; min-width:0; }
+.preset-sheet .p0-label { margin-top:20px; }
+.preset-sheet .p0-label > span { font-weight:400; }
+.preset-sheet .p0-input { padding-left:14px; }
+.preset-sheet-two { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:12px; }
+.preset-sheet-search { display:grid; grid-template-columns:minmax(0,1fr) 120px; gap:8px; margin-bottom:8px; }
+.preset-sheet .p0-search { position:relative; }
+.preset-sheet .p0-search > .ui-icon { position:absolute; left:12px; top:14px; color:var(--muted); }
+.preset-sheet .p0-search .p0-input { padding-left:40px; height:44px; }
+.preset-sheet-voices { max-height:300px; overflow:auto; border:1px solid var(--hairline); border-radius:12px; padding:4px; }
+.preset-sheet-voices h4 { position:sticky; top:-4px; z-index:1; margin:0; padding:8px 10px 6px; background:var(--sheet); font-size:12px; font-weight:600; color:var(--muted); }
+.preset-sheet-voices .p0-choice { min-height:52px; border:1px solid transparent; border-radius:10px; }
+.preset-sheet-voices .p0-choice[aria-checked="true"] { border-color:var(--accent); }
+.preset-sheet-voices .p0-choice .grow { min-width:0; overflow-wrap:anywhere; }
+.preset-sheet-voices .lang { display:inline-block; margin-right:6px; padding:0 6px; border-radius:5px; background:var(--hover); color:var(--ink-2); }
+.preset-sheet .p0-params { margin-top:16px; }
+.preset-sheet-tools { display:flex; align-items:center; gap:12px; margin-top:14px; font-size:13px; color:var(--muted); }
+.preset-sheet .p0-check { display:flex; align-items:center; min-height:44px; gap:8px; margin-top:14px; font-size:13px; }
+.preset-sheet .foot > .ts-button { width:100%; height:52px; border-radius:14px; font-size:16px; }
+.preset-sheet .foot p { text-align:center; margin:10px 0 0; font-size:12px; color:var(--muted); }
+@media(max-width:767px){.preset-sheet-two{grid-template-columns:minmax(0,1fr)}.preset-sheet-search{grid-template-columns:minmax(0,1fr)}.preset-sheet-tools{flex-wrap:wrap}.ts-sheet.preset-sheet.sheet{height:calc(100dvh - 56px)}}

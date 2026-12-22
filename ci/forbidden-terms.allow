@@ -1,0 +1,3 @@
+src/tts/adapters/voicestudio.rs:Qwen3-TTS reached its generation budget before confirmed completion
+src/tts/queue/tests/continuity/replay.rs:Qwen3-TTS reached its generation budget before confirmed completion
+web/src/features/tts/JobCard.tsx:Qwen3-TTS reached its generation budget

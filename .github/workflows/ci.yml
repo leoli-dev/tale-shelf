@@ -1,0 +1,17 @@
+name: 容器测试
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 验证后端、前端、接口和容器部署
+        run: >-
+          docker run --rm
+          -v /var/run/docker.sock:/var/run/docker.sock
+          -v "$PWD:/source:ro" -e CI_SOURCE="$PWD" -v "$(git rev-parse --path-format=absolute --git-common-dir):/repo-git:ro" -e CI_GIT_COMMON="$(git rev-parse --path-format=absolute --git-common-dir)" -e CI_GIT_DIR="$(git rev-parse --absolute-git-dir)"
+          docker:27.5.1-cli sh -ec 'test ! -L /source/ci && test ! -L /source/ci/run.sh && exec sh /source/ci/run.sh "$@"' sh

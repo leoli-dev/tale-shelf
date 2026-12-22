@@ -1,0 +1,31 @@
+:where(html[data-site-style="orbit-glass"]) .signal {
+  display:grid; place-items:center; width:100%; height:150px;
+  background:radial-gradient(ellipse 100px 68px,var(--accent-tint),transparent);
+}
+:where(html[data-site-style="orbit-glass"]) .signal::before,:where(html[data-site-style="orbit-glass"]) .signal::after,:where(html[data-site-style="orbit-glass"]) .signal>span {
+  content:''; grid-area:1/1; border-radius:50%; border:1px solid var(--panel-border);
+}
+:where(html[data-site-style="orbit-glass"]) .signal::before { width:96px; height:96px; animation:og-orbit-pulse 2.8s ease-out 2; }
+:where(html[data-site-style="orbit-glass"]) .signal::after { width:126px; height:126px; opacity:.55; animation:og-orbit-pulse 2.8s .26s ease-out 2; }
+:where(html[data-site-style="orbit-glass"]) .signal>span {
+  display:grid; place-items:center; width:68px; height:68px; color:var(--ink);
+  background:var(--glint),var(--hover); box-shadow:var(--lens),0 0 32px var(--accent-tint);
+  animation:og-pop .52s var(--spring);
+}
+:where(html[data-site-style="orbit-glass"]) .signal .ui-icon { width:29px; height:29px; stroke-width:1.35; }
+@keyframes og-orbit-pulse { 0% {transform:scale(.78); opacity:0} 38% {opacity:1} 85% {transform:scale(1.1);opacity:0} }
+:where(html[data-site-style="orbit-glass"]) .p0-main :is(.bookmarks-empty,.trash-empty-page,.not-found) {
+  padding:clamp(12px,8vh,94px) 0 0; margin:auto; text-align:center;
+}
+:where(html[data-site-style="orbit-glass"]) .p0-main :is(.bookmarks-empty,.trash-empty-page,.not-found) h1 {
+  margin:12px auto 8px; font-size:22px; line-height:1.45; font-weight:550; letter-spacing:0;
+}
+:where(html[data-site-style="orbit-glass"]) .p0-main :is(.bookmarks-empty,.trash-empty-page,.not-found) :is(.bookmarks-card,.trash-card,.not-found-card) {
+  background:none; border:0; box-shadow:none; padding:0; color:var(--muted); font-size:14px;
+}
+:where(html[data-site-style="orbit-glass"]) .p0-main :is(.bookmarks-empty,.trash-empty-page,.not-found) :is(.bookmarks-empty-actions,.trash-empty-actions) {
+  display:flex; justify-content:center; margin-top:24px; padding:0;
+}
+:where(html[data-site-style="orbit-glass"]) .p0-main :is(.bookmarks-empty,.trash-empty-page,.not-found) .ts-button {border-radius:24px;font-size:14px}
+:where(html[data-site-style="orbit-glass"]) .p0-main .trash-empty-page .trash-heading { margin:0; }
+:where(html[data-site-style="orbit-glass"]) .not-found .not-found-context { margin:0; font-variant-numeric:tabular-nums; }

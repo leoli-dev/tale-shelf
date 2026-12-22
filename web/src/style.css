@@ -1,0 +1,326 @@
+@import './theme/tokens.css';
+@import './theme/noto-serif-sc.css';
+
+:where(html[data-site-style="reading-room"]) * {
+  box-sizing: border-box;
+}
+html:where(html[data-site-style="reading-room"]) {
+  background: var(--ground);
+  color: var(--ink);
+  font: 15px/1.6 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+:where(html[data-site-style="reading-room"]) body {
+  margin: 0;
+  min-height: 100vh;
+}
+:where(html[data-site-style="reading-room"]) a {
+  color: var(--accent);
+  text-decoration: none;
+}
+:where(html[data-site-style="reading-room"]) :focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+:where(html[data-site-style="reading-room"]) h1,
+:where(html[data-site-style="reading-room"]) h2,
+:where(html[data-site-style="reading-room"]) h3,
+:where(html[data-site-style="reading-room"]) p {
+  margin: 0;
+}
+:where(html[data-site-style="reading-room"]) .serif {
+  font-family: var(--serif);
+}
+:where(html[data-site-style="reading-room"]) .num {
+  font-variant-numeric: tabular-nums;
+}
+:where(html[data-site-style="reading-room"]) .muted {
+  color: var(--muted);
+}
+:where(html[data-site-style="reading-room"]) .ui-icon {
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+:where(html[data-site-style="reading-room"]) .sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+:where(html[data-site-style="reading-room"]) body {
+  min-width: 320px;
+}
+:where(html[data-site-style="reading-room"]) button,
+:where(html[data-site-style="reading-room"]) input,
+:where(html[data-site-style="reading-room"]) select {
+  font: inherit;
+}
+:where(html[data-site-style="reading-room"]) h1,
+:where(html[data-site-style="reading-room"]) h2,
+:where(html[data-site-style="reading-room"]) p {
+  overflow-wrap: anywhere;
+}
+:where(html[data-site-style="reading-room"]) .skip {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 20;
+  background: var(--surface);
+  padding: 12px;
+  transform: translateY(-200%);
+}
+:where(html[data-site-style="reading-room"]) .skip:focus {
+  transform: none;
+}
+:where(html[data-site-style="reading-room"]) button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+html:where(html[data-site-style="reading-room"]) {
+  accent-color: var(--accent-fill);
+  font-variant-numeric: tabular-nums;
+}
+:where(html[data-site-style="reading-room"]) ::selection {
+  background: var(--accent-tint);
+  color: var(--ink);
+}
+:where(html[data-site-style="reading-room"]) button:enabled,
+:where(html[data-site-style="reading-room"]) summary,
+:where(html[data-site-style="reading-room"]) select:enabled {
+  cursor: pointer;
+}
+:where(html[data-site-style="reading-room"]) input::placeholder,
+:where(html[data-site-style="reading-room"]) textarea::placeholder {
+  color: var(--muted);
+  opacity: 0.85;
+}
+:where(html[data-site-style="reading-room"]) :where(input, textarea, select):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+:where(html[data-site-style="reading-room"]) body :is(.p0-input, .p0-select, .library-form input, .library-form select) {
+  border-radius: 7px;
+  border-color: color-mix(in srgb, var(--ink) 24%, transparent);
+}
+:where(html[data-site-style="reading-room"]) body .ts-sheet {
+  box-shadow: 0 16px 72px var(--player-shadow);
+}
+:where(html[data-site-style="reading-room"]) body .ts-sheet header h2 {
+  font: 700 20px/1.5 var(--serif);
+}
+:where(html[data-site-style="reading-room"]) body .ts-sheet header {
+  align-items: center;
+}
+:where(html[data-site-style="reading-room"]) .ts-sheet .ts-button.ts-icon:hover {
+  background: var(--hover);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :where(html[data-site-style="reading-room"]) button,
+  :where(html[data-site-style="reading-room"]) .ts-button,
+  :where(html[data-site-style="reading-room"]) .p0-nav a,
+  :where(html[data-site-style="reading-room"]) summary,
+  :where(html[data-site-style="reading-room"]) .section-toc a {
+    transition:
+      background-color 0.16s,
+      color 0.16s,
+      box-shadow 0.16s,
+      transform 0.16s;
+  }
+  :where(html[data-site-style="reading-room"]) .ts-button:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+  :where(html[data-site-style="reading-room"]) dialog.ts-sheet[open] {
+    animation: rr-open-sheet 0.19s ease-out;
+  }
+  @keyframes rr-open-sheet {
+    from {
+      opacity: 0;
+      translate: 0 8px;
+    }
+  }
+}
+@media (prefers-contrast: more) {
+  :where(html[data-site-style="reading-room"]) body :is(.p0-input, .p0-select, .library-form input, .library-form select) {
+    border-color: var(--ink);
+  }
+}
+
+/* Settings and management share the same form and table hierarchy. */
+:where(html[data-site-style="reading-room"]) .p0-main :is(.p0-card, .account-card, .add-card, .bookmarks-card, .trash-card, .rv-card, .not-found-card) {
+  border-radius: 10px;
+}
+:where(html[data-site-style="reading-room"]) .p0-main :is(.p0-card, .account-card, .bookmarks-card, .trash-card) h2:not(.ts-sheet h2), :where(html[data-site-style="reading-room"]) .p0-main .users-heading h2 {
+  font: 700 19px/1.5 var(--serif);
+  letter-spacing: 0.025em;
+}
+:where(html[data-site-style="reading-room"]) .p0-main :is(.p0-card, .account-card) > p {
+  line-height: 1.75;
+}
+:where(html[data-site-style="reading-room"]) .p0-main
+  :is(.providers-intro, .backups-intro, .queue-description, .rv-description, .import-intro) {
+  font: 14px/1.85 var(--sans);
+  max-width: 74ch;
+  color: var(--ink-2);
+  margin-top: 0;
+}
+:where(html[data-site-style="reading-room"]) .p0-main .p0-table th {
+  background: var(--rail);
+  padding-block: 11px;
+}
+:where(html[data-site-style="reading-room"]) .p0-main .p0-table td {
+  padding-block: 12px;
+}
+:where(html[data-site-style="reading-room"]) .p0-table tbody tr:hover {
+  background: var(--hover);
+}
+:where(html[data-site-style="reading-room"]) .p0-main .p0-prow {
+  border-radius: 0;
+}
+:where(html[data-site-style="reading-room"]) .p0-main .p0-prow:last-child {
+  border-bottom: none;
+}
+:where(html[data-site-style="reading-room"]) .p0-main .p0-prow .kind {
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+:where(html[data-site-style="reading-room"]) .p0-main .p0-label {
+  color: var(--ink-2);
+  margin-bottom: 6px;
+}
+:where(html[data-site-style="reading-room"]) .p0-main .p0-card :is(.p0-input, .p0-select) {
+  background: var(--ground);
+}
+:where(html[data-site-style="reading-room"]) .p0-main .p0-card :is(.p0-input, .p0-select):focus {
+  background: var(--surface);
+}
+:where(html[data-site-style="reading-room"]) .p0-main .p0-card .p0-help {
+  line-height: 1.65;
+}
+:where(html[data-site-style="reading-room"]) .p0-main .p0-card .p0-small {
+  font-weight: 500;
+}
+:where(html[data-site-style="reading-room"]) .p0-app .admin-header-actions > .ts-primary {
+  font-size: 14px;
+}
+:where(html[data-site-style="reading-room"]) .p0-main .p0-card:has(.p0-table) {
+  min-width: 0;
+}
+:where(html[data-site-style="reading-room"]) .p0-main .provider-card-heading {
+  flex-wrap: wrap;
+}
+:where(html[data-site-style="reading-room"]) .p0-main .provider-card-heading > div {
+  flex-basis: 200px;
+}
+:where(html[data-site-style="reading-room"]) .p0-main .stt-head {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--hairline);
+}
+:where(html[data-site-style="reading-room"]) .p0-main .providers-empty {
+  background: var(--ground);
+  padding: 18px;
+  border-radius: 6px;
+}
+:where(html[data-site-style="reading-room"]) .p0-main .users-heading {
+  justify-content: flex-start;
+  align-items: baseline;
+  gap: 12px;
+}
+:where(html[data-site-style="reading-room"]) .users-heading span {
+  font-size: 13px;
+  color: var(--muted);
+}
+:where(html[data-site-style="reading-room"]) .p0-main .users .p0-card {
+  padding: 4px 12px;
+}
+:where(html[data-site-style="reading-room"]) .p0-main .users .kind {
+  border-radius: 50%;
+  font:
+    600 18px Georgia,
+    serif;
+  text-transform: uppercase;
+}
+:where(html[data-site-style="reading-room"]) .p0-main .users .p0-prow {
+  padding-block: 18px;
+}
+:where(html[data-site-style="reading-room"]) .p0-main .users .grow {
+  flex-basis: 100px;
+}
+:where(html[data-site-style="reading-room"]) .p0-main .backups-settings {
+  gap: 12px;
+}
+@media (min-width: 1100px) {
+  :where(html[data-site-style="reading-room"]) .backups .p0-card:has(.backups-settings) {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 6px 20px;
+  }
+  :where(html[data-site-style="reading-room"]) .backups .backups-settings {
+    grid-area: 1/2/3;
+    align-self: center;
+    margin: 0;
+  }
+  :where(html[data-site-style="reading-room"]) .backups #backup-keep-help {
+    grid-column: 2;
+    text-align: right;
+  }
+}
+@media (max-width: 767px) {
+  :where(html[data-site-style="reading-room"]) .p0-main.admin .p0-card,
+  :where(html[data-site-style="reading-room"]) .p0-main :is(.import-plan, .import-review) .p0-card {
+    padding: 18px 14px;
+  }
+  :where(html[data-site-style="reading-room"]) .p0-main .p0-card h2:not(.ts-sheet h2) {
+    font-size: 17px;
+  }
+  :where(html[data-site-style="reading-room"]) .p0-app .p0-header .admin-header-actions > .ts-primary {
+    padding-inline: 12px;
+  }
+}
+
+:where(html[data-site-style="orbit-glass"]) * { box-sizing: border-box; }
+html:where(html[data-site-style="orbit-glass"]) { background: var(--ground); color: var(--ink); font: 15px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
+:where(html[data-site-style="orbit-glass"]) body { margin: 0; min-height: 100vh; }
+:where(html[data-site-style="orbit-glass"]) a { color: var(--accent); text-decoration: none; }
+:where(html[data-site-style="orbit-glass"]) :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+:where(html[data-site-style="orbit-glass"]) h1, :where(html[data-site-style="orbit-glass"]) h2, :where(html[data-site-style="orbit-glass"]) h3, :where(html[data-site-style="orbit-glass"]) p { margin: 0; }
+:where(html[data-site-style="orbit-glass"]) .serif { font-family: var(--serif); }
+:where(html[data-site-style="orbit-glass"]) .num { font-variant-numeric: tabular-nums; }
+:where(html[data-site-style="orbit-glass"]) .muted { color: var(--muted); }
+:where(html[data-site-style="orbit-glass"]) .ui-icon { width: 20px; height: 20px; flex: none; }
+:where(html[data-site-style="orbit-glass"]) .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+:where(html[data-site-style="orbit-glass"]) body{min-width:320px}:where(html[data-site-style="orbit-glass"]) button,:where(html[data-site-style="orbit-glass"]) input,:where(html[data-site-style="orbit-glass"]) select{font:inherit}:where(html[data-site-style="orbit-glass"]) h1,:where(html[data-site-style="orbit-glass"]) h2,:where(html[data-site-style="orbit-glass"]) p{overflow-wrap:anywhere}:where(html[data-site-style="orbit-glass"]) .skip{position:fixed;top:8px;left:8px;z-index:20;background:var(--surface);padding:12px;transform:translateY(-200%)}:where(html[data-site-style="orbit-glass"]) .skip:focus{transform:none}:where(html[data-site-style="orbit-glass"]) button:disabled{opacity:.5;cursor:not-allowed}
+
+:where(html[data-site-style="orbit-glass"]) body { isolation:isolate; accent-color:var(--accent); }
+:where(html[data-site-style="orbit-glass"]) body::before {
+  content:""; position:fixed; pointer-events:none; inset:0; z-index:-1;
+  background:radial-gradient(ellipse 52% 38% at 5% 108%,var(--flare),transparent),
+    radial-gradient(ellipse 94% 46% at 75% 110%,var(--haze) 18%,transparent);
+}
+:where(html[data-site-style="orbit-glass"]) body:has(.reader-shell)::before { opacity:.44; }
+html:where(html[data-site-style="orbit-glass"]):has(dialog[open]) { overflow:hidden; }
+:where(html[data-site-style="orbit-glass"]) :where(button,a,summary) { -webkit-tap-highlight-color:transparent; touch-action:manipulation; }
+:where(html[data-site-style="orbit-glass"]) :where(button,summary,select) { cursor:pointer; }
+:where(html[data-site-style="orbit-glass"]) :where(input,select,textarea,button) { max-width:100%; }
+:where(html[data-site-style="orbit-glass"]) :where(input,textarea)::placeholder { color:var(--muted); opacity:1; }
+@keyframes og-appear { from {opacity:0;translate:0 7px} }
+:where(html[data-site-style="orbit-glass"]) .account-page { animation:og-appear .36s var(--ease); }
+@media(prefers-reduced-motion:reduce) {
+  :where(html[data-site-style="orbit-glass"]) *,:where(html[data-site-style="orbit-glass"]) *::before,:where(html[data-site-style="orbit-glass"]) *::after { animation-duration:.001ms!important; animation-iteration-count:1!important; transition-duration:.001ms!important; scroll-behavior:auto!important; }
+}
+@media(prefers-reduced-transparency:reduce) {:where(html[data-site-style="orbit-glass"]) body::before{display:none}}
+html:where(html[data-site-style="orbit-glass"]) { scroll-padding-bottom: max(96px, var(--dock-clearance,0px)); }
+/* Balance the action bar scroll padding against the measured sticky header. */
+.p0-main:has(.bt-selbar, .p0-savebar) :where(input,textarea,select,button,a),
+:where(html[data-site-style="orbit-glass"]) .p0-main :where(input,textarea,select,button,a) { scroll-margin-top:calc(var(--shell-header-height,80px) + 12px); }
+@media(prefers-reduced-transparency:reduce) {
+  :where(html[data-site-style="orbit-glass"]) .ts-sheet::backdrop {backdrop-filter:none}
+  :where(html[data-site-style="orbit-glass"]) .resume-card .resume-card-action .ts-button { background:var(--backdrop-surface); }
+}
+
+@media (forced-colors:active) {
+  :is(button,a,input,select,textarea):focus-visible { outline:3px solid Highlight; }
+  :is([aria-current=page],[aria-pressed=true],input:checked+span) { outline:2px solid Highlight; }
+}

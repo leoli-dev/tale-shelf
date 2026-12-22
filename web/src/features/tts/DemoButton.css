@@ -1,0 +1,11 @@
+.p0-demo { display: grid; place-items: center; width: 44px; height: 44px; border: 0; background: transparent; color: var(--ink); flex: none; cursor: pointer; }
+.p0-demo span { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--hover); }
+.p0-demo .ui-icon { width: 14px; height: 14px; }
+.p0-demo.playing span { background: var(--accent-fill); color: var(--on-fill); }
+.p0-demo.pending span { border: 2px solid var(--accent); border-right-color: transparent; background: transparent; animation: demo-spin 1s linear infinite; }
+.p0-demo.failed span { color: var(--warn); }
+.p0-demo:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
+.p0-demo:disabled { cursor: default; }
+.p0-demo.pending:disabled { opacity: 1; }
+@keyframes demo-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .p0-demo.pending span { animation: none; border: 2px dashed var(--accent); } }

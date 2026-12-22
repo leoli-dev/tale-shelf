@@ -1,0 +1,31 @@
+.alignment-maintenance{margin-top:18px;padding:22px 24px}.alignment-maintenance h2{font-size:16px;font-weight:700;margin:0 0 8px}.alignment-maintenance>p{font-size:13px;color:var(--muted);margin:8px 0;overflow-wrap:anywhere}.alignment-maintenance .alignment-maintenance-scope{color:var(--ink-2)}.alignment-maintenance-action{margin-top:18px}.alignment-maintenance-action .ts-button{min-width:112px;min-height:44px}
+@media(max-width:767px){ .alignment-maintenance{margin-top:18px;padding:22px 24px}}
+.alignment-maintenance{min-width:0;overflow-wrap:anywhere}
+.alignment-maintenance .alignment-toggle{color:var(--warn);margin-block:4px}
+#alignment-failures{margin:12px 0 20px;font-size:14px;line-height:1.6;min-width:0}
+#alignment-failures form,#alignment-failures nav{display:flex;align-items:end;gap:10px;flex-wrap:wrap}
+#alignment-failures nav{align-items:center;justify-content:center;margin-top:12px}
+#alignment-failures label{display:grid;gap:5px;flex:1 1 145px;min-width:0;font-size:13px}
+#alignment-failures :is(input,select){box-sizing:border-box;width:100%;min-width:0;min-height:44px;padding:7px 10px;color:var(--ink);background:var(--surface);border:1px solid var(--control-border);border-radius:8px;font-size:14px}
+#alignment-failures ol{padding:0;list-style:none;margin:10px 0}
+#alignment-failures li{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:14px;padding:16px 0;border-block-start:1px solid var(--hairline)}
+#alignment-failures p{margin:6px 0}
+#alignment-failures small{display:block;color:var(--muted);font-size:13px}
+#alignment-failures strong{color:var(--warn)}
+@media(max-width:767px){
+ #alignment-failures li{grid-template-columns:minmax(0,1fr)}
+ #alignment-failures label{flex-basis:100%}
+ #alignment-failures :is(input,select){font-size:16px}
+}
+
+.alignment-operation{margin:12px 0;padding:14px;border:1px solid var(--hairline);border-radius:10px;font-size:14px;line-height:1.6;overflow-wrap:anywhere}
+.alignment-operation p{margin:5px 0}
+.alignment-maintenance-action{display:flex;flex-wrap:wrap;gap:10px}
+#alignment-failures .alignment-review{display:flex;align-items:center;gap:8px;min-height:44px}
+#alignment-failures input[type=checkbox]{width:18px;min-height:18px}
+#alignment-failures li .ts-button{min-height:44px}
+#alignment-failures summary{cursor:pointer;min-height:44px;display:flex;align-items:center;color:var(--ink-2)}
+#alignment-failures summary::after{content:' ▾';margin-inline-start:6px}
+.alignment-removal .confirm-dialog-body{overflow-wrap:anywhere;line-height:1.55}
+.alignment-removal label{display:grid;gap:5px;margin-top:12px}
+.alignment-removal :is(input,select){min-width:0;width:100%;min-height:44px;padding:8px;font-size:16px;color:var(--ink);background:var(--surface);border:1px solid var(--control-border);border-radius:8px}

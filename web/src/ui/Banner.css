@@ -1,0 +1,5 @@
+.p0-banner { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 10px; padding: 12px 14px; border-radius: 12px; background: var(--accent-tint); color: var(--ink); font-size: 13.5px; }
+.p0-banner.warn { background: color-mix(in srgb, var(--warn) 13%, transparent); }
+.p0-banner.warn .ui-icon { color: var(--warn); }
+.p0-banner .grow { flex: 1 1 260px; }
+.p0-banner a{color:color-mix(in srgb,var(--accent) 82%,var(--ink))}

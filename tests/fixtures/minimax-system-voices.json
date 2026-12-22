@@ -1,0 +1,1335 @@
+{
+  "source": "https://platform.minimax.io/docs/faq/system-voice-id",
+  "retrieved": "2026-12-03",
+  "provenance": "Public numbered System Voice ID List, not a captured TTS-10 production response. IDs and source language only; corroborated with the TTS-10 aggregate and four documented example IDs. Legacy aliases are tested separately.",
+  "voices": [
+    {
+      "id": "English_expressive_narrator",
+      "language": "en"
+    },
+    {
+      "id": "English_radiant_girl",
+      "language": "en"
+    },
+    {
+      "id": "English_magnetic_voiced_man",
+      "language": "en"
+    },
+    {
+      "id": "English_compelling_lady1",
+      "language": "en"
+    },
+    {
+      "id": "English_Aussie_Bloke",
+      "language": "en"
+    },
+    {
+      "id": "English_captivating_female1",
+      "language": "en"
+    },
+    {
+      "id": "English_Upbeat_Woman",
+      "language": "en"
+    },
+    {
+      "id": "English_Trustworth_Man",
+      "language": "en"
+    },
+    {
+      "id": "English_CalmWoman",
+      "language": "en"
+    },
+    {
+      "id": "English_UpsetGirl",
+      "language": "en"
+    },
+    {
+      "id": "English_Gentle-voiced_man",
+      "language": "en"
+    },
+    {
+      "id": "English_Whispering_girl",
+      "language": "en"
+    },
+    {
+      "id": "English_Diligent_Man",
+      "language": "en"
+    },
+    {
+      "id": "English_Graceful_Lady",
+      "language": "en"
+    },
+    {
+      "id": "English_ReservedYoungMan",
+      "language": "en"
+    },
+    {
+      "id": "English_PlayfulGirl",
+      "language": "en"
+    },
+    {
+      "id": "English_ManWithDeepVoice",
+      "language": "en"
+    },
+    {
+      "id": "English_MaturePartner",
+      "language": "en"
+    },
+    {
+      "id": "English_FriendlyPerson",
+      "language": "en"
+    },
+    {
+      "id": "English_MatureBoss",
+      "language": "en"
+    },
+    {
+      "id": "English_Debator",
+      "language": "en"
+    },
+    {
+      "id": "English_LovelyGirl",
+      "language": "en"
+    },
+    {
+      "id": "English_Steadymentor",
+      "language": "en"
+    },
+    {
+      "id": "English_Deep-VoicedGentleman",
+      "language": "en"
+    },
+    {
+      "id": "English_Wiselady",
+      "language": "en"
+    },
+    {
+      "id": "English_CaptivatingStoryteller",
+      "language": "en"
+    },
+    {
+      "id": "English_DecentYoungMan",
+      "language": "en"
+    },
+    {
+      "id": "English_SentimentalLady",
+      "language": "en"
+    },
+    {
+      "id": "English_ImposingManner",
+      "language": "en"
+    },
+    {
+      "id": "English_SadTeen",
+      "language": "en"
+    },
+    {
+      "id": "English_PassionateWarrior",
+      "language": "en"
+    },
+    {
+      "id": "English_WiseScholar",
+      "language": "en"
+    },
+    {
+      "id": "English_Soft-spokenGirl",
+      "language": "en"
+    },
+    {
+      "id": "English_SereneWoman",
+      "language": "en"
+    },
+    {
+      "id": "English_ConfidentWoman",
+      "language": "en"
+    },
+    {
+      "id": "English_PatientMan",
+      "language": "en"
+    },
+    {
+      "id": "English_Comedian",
+      "language": "en"
+    },
+    {
+      "id": "English_BossyLeader",
+      "language": "en"
+    },
+    {
+      "id": "English_Strong-WilledBoy",
+      "language": "en"
+    },
+    {
+      "id": "English_StressedLady",
+      "language": "en"
+    },
+    {
+      "id": "English_AssertiveQueen",
+      "language": "en"
+    },
+    {
+      "id": "English_AnimeCharacter",
+      "language": "en"
+    },
+    {
+      "id": "English_Jovialman",
+      "language": "en"
+    },
+    {
+      "id": "English_WhimsicalGirl",
+      "language": "en"
+    },
+    {
+      "id": "English_Kind-heartedGirl",
+      "language": "en"
+    },
+    {
+      "id": "Chinese (Mandarin)_Reliable_Executive",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_News_Anchor",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Unrestrained_Young_Man",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Mature_Woman",
+      "language": "zh"
+    },
+    {
+      "id": "Arrogant_Miss",
+      "language": "zh"
+    },
+    {
+      "id": "Robot_Armor",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Kind-hearted_Antie",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_HK_Flight_Attendant",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Humorous_Elder",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Gentleman",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Warm_Bestie",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Stubborn_Friend",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Sweet_Lady",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Southern_Young_Man",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Wise_Women",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Gentle_Youth",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Warm_Girl",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Male_Announcer",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Kind-hearted_Elder",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Cute_Spirit",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Radio_Host",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Lyrical_Voice",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Straightforward_Boy",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Sincere_Adult",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Gentle_Senior",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Crisp_Girl",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Pure-hearted_Boy",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Soft_Girl",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_IntellectualGirl",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Warm_HeartedGirl",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Laid_BackGirl",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_ExplorativeGirl",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_Warm-HeartedAunt",
+      "language": "zh"
+    },
+    {
+      "id": "Chinese (Mandarin)_BashfulGirl",
+      "language": "zh"
+    },
+    {
+      "id": "Japanese_IntellectualSenior",
+      "language": "ja"
+    },
+    {
+      "id": "Japanese_DecisivePrincess",
+      "language": "ja"
+    },
+    {
+      "id": "Japanese_LoyalKnight",
+      "language": "ja"
+    },
+    {
+      "id": "Japanese_DominantMan",
+      "language": "ja"
+    },
+    {
+      "id": "Japanese_SeriousCommander",
+      "language": "ja"
+    },
+    {
+      "id": "Japanese_ColdQueen",
+      "language": "ja"
+    },
+    {
+      "id": "Japanese_DependableWoman",
+      "language": "ja"
+    },
+    {
+      "id": "Japanese_GentleButler",
+      "language": "ja"
+    },
+    {
+      "id": "Japanese_KindLady",
+      "language": "ja"
+    },
+    {
+      "id": "Japanese_CalmLady",
+      "language": "ja"
+    },
+    {
+      "id": "Japanese_OptimisticYouth",
+      "language": "ja"
+    },
+    {
+      "id": "Japanese_GenerousIzakayaOwner",
+      "language": "ja"
+    },
+    {
+      "id": "Japanese_SportyStudent",
+      "language": "ja"
+    },
+    {
+      "id": "Japanese_InnocentBoy",
+      "language": "ja"
+    },
+    {
+      "id": "Japanese_GracefulMaiden",
+      "language": "ja"
+    },
+    {
+      "id": "Cantonese_ProfessionalHost (F)",
+      "language": "yue"
+    },
+    {
+      "id": "Cantonese_GentleLady",
+      "language": "yue"
+    },
+    {
+      "id": "Cantonese_ProfessionalHost (M)",
+      "language": "yue"
+    },
+    {
+      "id": "Cantonese_PlayfulMan",
+      "language": "yue"
+    },
+    {
+      "id": "Cantonese_CuteGirl",
+      "language": "yue"
+    },
+    {
+      "id": "Cantonese_KindWoman",
+      "language": "yue"
+    },
+    {
+      "id": "Korean_AirheadedGirl",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_AthleticGirl",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_AthleticStudent",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_BraveAdventurer",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_BraveFemaleWarrior",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_BraveYouth",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_CalmGentleman",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_CalmLady",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_CaringWoman",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_CharmingElderSister",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_CharmingSister",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_CheerfulBoyfriend",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_CheerfulCoolJunior",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_CheerfulLittleSister",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_ChildhoodFriendGirl",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_CockyGuy",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_ColdGirl",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_ColdYoungMan",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_ConfidentBoss",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_ConsiderateSenior",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_DecisiveQueen",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_DominantMan",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_ElegantPrincess",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_EnchantingSister",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_EnthusiasticTeen",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_FriendlyBigSister",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_GentleBoss",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_GentleWoman",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_HaughtyLady",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_InnocentBoy",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_IntellectualMan",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_IntellectualSenior",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_LonelyWarrior",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_MatureLady",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_MysteriousGirl",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_OptimisticYouth",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_PlayboyCharmer",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_PossessiveMan",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_QuirkyGirl",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_ReliableSister",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_ReliableYouth",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_SassyGirl",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_ShyGirl",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_SoothingLady",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_StrictBoss",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_SweetGirl",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_ThoughtfulWoman",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_WiseElf",
+      "language": "ko"
+    },
+    {
+      "id": "Korean_WiseTeacher",
+      "language": "ko"
+    },
+    {
+      "id": "Spanish_SereneWoman",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_MaturePartner",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_CaptivatingStoryteller",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_Narrator",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_WiseScholar",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_Kind-heartedGirl",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_DeterminedManager",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_BossyLeader",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_ReservedYoungMan",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_ConfidentWoman",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_ThoughtfulMan",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_Strong-WilledBoy",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_SophisticatedLady",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_RationalMan",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_AnimeCharacter",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_Deep-tonedMan",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_Fussyhostess",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_SincereTeen",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_FrankLady",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_Comedian",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_Debator",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_ToughBoss",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_Wiselady",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_Steadymentor",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_Jovialman",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_SantaClaus",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_Rudolph",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_Intonategirl",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_Arnold",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_Ghost",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_HumorousElder",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_EnergeticBoy",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_WhimsicalGirl",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_StrictBoss",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_ReliableMan",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_SereneElder",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_AngryMan",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_AssertiveQueen",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_CaringGirlfriend",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_PowerfulSoldier",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_PassionateWarrior",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_ChattyGirl",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_RomanticHusband",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_CompellingGirl",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_PowerfulVeteran",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_SensibleManager",
+      "language": "es"
+    },
+    {
+      "id": "Spanish_ThoughtfulLady",
+      "language": "es"
+    },
+    {
+      "id": "Portuguese_SentimentalLady",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_BossyLeader",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_Wiselady",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_Strong-WilledBoy",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_Deep-VoicedGentleman",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_UpsetGirl",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_PassionateWarrior",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_AnimeCharacter",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_ConfidentWoman",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_AngryMan",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_CaptivatingStoryteller",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_Godfather",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_ReservedYoungMan",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_SmartYoungGirl",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_Kind-heartedGirl",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_Pompouslady",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_Grinch",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_Debator",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_SweetGirl",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_AttractiveGirl",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_ThoughtfulMan",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_PlayfulGirl",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_GorgeousLady",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_LovelyLady",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_SereneWoman",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_SadTeen",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_MaturePartner",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_Comedian",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_NaughtySchoolgirl",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_Narrator",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_ToughBoss",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_Fussyhostess",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_Dramatist",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_Steadymentor",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_Jovialman",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_CharmingQueen",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_SantaClaus",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_Rudolph",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_Arnold",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_CharmingSanta",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_CharmingLady",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_Ghost",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_HumorousElder",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_CalmLeader",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_GentleTeacher",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_EnergeticBoy",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_ReliableMan",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_SereneElder",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_GrimReaper",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_AssertiveQueen",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_WhimsicalGirl",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_StressedLady",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_FriendlyNeighbor",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_CaringGirlfriend",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_PowerfulSoldier",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_FascinatingBoy",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_RomanticHusband",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_StrictBoss",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_InspiringLady",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_PlayfulSpirit",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_ElegantGirl",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_CompellingGirl",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_PowerfulVeteran",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_SensibleManager",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_ThoughtfulLady",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_TheatricalActor",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_FragileBoy",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_ChattyGirl",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_Conscientiousinstructor",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_RationalMan",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_WiseScholar",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_FrankLady",
+      "language": "pt"
+    },
+    {
+      "id": "Portuguese_DeterminedManager",
+      "language": "pt"
+    },
+    {
+      "id": "French_Male_Speech_New",
+      "language": "fr"
+    },
+    {
+      "id": "French_Female_News Anchor",
+      "language": "fr"
+    },
+    {
+      "id": "French_CasualMan",
+      "language": "fr"
+    },
+    {
+      "id": "French_MovieLeadFemale",
+      "language": "fr"
+    },
+    {
+      "id": "French_FemaleAnchor",
+      "language": "fr"
+    },
+    {
+      "id": "French_MaleNarrator",
+      "language": "fr"
+    },
+    {
+      "id": "Indonesian_SweetGirl",
+      "language": "id"
+    },
+    {
+      "id": "Indonesian_ReservedYoungMan",
+      "language": "id"
+    },
+    {
+      "id": "Indonesian_CharmingGirl",
+      "language": "id"
+    },
+    {
+      "id": "Indonesian_CalmWoman",
+      "language": "id"
+    },
+    {
+      "id": "Indonesian_ConfidentWoman",
+      "language": "id"
+    },
+    {
+      "id": "Indonesian_CaringMan",
+      "language": "id"
+    },
+    {
+      "id": "Indonesian_BossyLeader",
+      "language": "id"
+    },
+    {
+      "id": "Indonesian_DeterminedBoy",
+      "language": "id"
+    },
+    {
+      "id": "Indonesian_GentleGirl",
+      "language": "id"
+    },
+    {
+      "id": "German_FriendlyMan",
+      "language": "de"
+    },
+    {
+      "id": "German_SweetLady",
+      "language": "de"
+    },
+    {
+      "id": "German_PlayfulMan",
+      "language": "de"
+    },
+    {
+      "id": "Russian_HandsomeChildhoodFriend",
+      "language": "ru"
+    },
+    {
+      "id": "Russian_BrightHeroine",
+      "language": "ru"
+    },
+    {
+      "id": "Russian_AmbitiousWoman",
+      "language": "ru"
+    },
+    {
+      "id": "Russian_ReliableMan",
+      "language": "ru"
+    },
+    {
+      "id": "Russian_CrazyQueen",
+      "language": "ru"
+    },
+    {
+      "id": "Russian_PessimisticGirl",
+      "language": "ru"
+    },
+    {
+      "id": "Russian_AttractiveGuy",
+      "language": "ru"
+    },
+    {
+      "id": "Russian_Bad-temperedBoy",
+      "language": "ru"
+    },
+    {
+      "id": "Italian_BraveHeroine",
+      "language": "it"
+    },
+    {
+      "id": "Italian_Narrator",
+      "language": "it"
+    },
+    {
+      "id": "Italian_WanderingSorcerer",
+      "language": "it"
+    },
+    {
+      "id": "Italian_DiligentLeader",
+      "language": "it"
+    },
+    {
+      "id": "Dutch_kindhearted_girl",
+      "language": "nl"
+    },
+    {
+      "id": "Dutch_bossy_leader",
+      "language": "nl"
+    },
+    {
+      "id": "Vietnamese_kindhearted_girl",
+      "language": "vi"
+    },
+    {
+      "id": "Arabic_CalmWoman",
+      "language": "ar"
+    },
+    {
+      "id": "Arabic_FriendlyGuy",
+      "language": "ar"
+    },
+    {
+      "id": "Turkish_CalmWoman",
+      "language": "tr"
+    },
+    {
+      "id": "Turkish_Trustworthyman",
+      "language": "tr"
+    },
+    {
+      "id": "Ukrainian_CalmWoman",
+      "language": "uk"
+    },
+    {
+      "id": "Ukrainian_WiseScholar",
+      "language": "uk"
+    },
+    {
+      "id": "Thai_male_1_sample8",
+      "language": "th"
+    },
+    {
+      "id": "Thai_male_2_sample2",
+      "language": "th"
+    },
+    {
+      "id": "Thai_female_1_sample1",
+      "language": "th"
+    },
+    {
+      "id": "Thai_female_2_sample2",
+      "language": "th"
+    },
+    {
+      "id": "Polish_male_1_sample4",
+      "language": "pl"
+    },
+    {
+      "id": "Polish_male_2_sample3",
+      "language": "pl"
+    },
+    {
+      "id": "Polish_female_1_sample1",
+      "language": "pl"
+    },
+    {
+      "id": "Polish_female_2_sample3",
+      "language": "pl"
+    },
+    {
+      "id": "Romanian_male_1_sample2",
+      "language": "ro"
+    },
+    {
+      "id": "Romanian_male_2_sample1",
+      "language": "ro"
+    },
+    {
+      "id": "Romanian_female_1_sample4",
+      "language": "ro"
+    },
+    {
+      "id": "Romanian_female_2_sample1",
+      "language": "ro"
+    },
+    {
+      "id": "greek_male_1a_v1",
+      "language": "el"
+    },
+    {
+      "id": "Greek_female_1_sample1",
+      "language": "el"
+    },
+    {
+      "id": "Greek_female_2_sample3",
+      "language": "el"
+    },
+    {
+      "id": "czech_male_1_v1",
+      "language": "cs"
+    },
+    {
+      "id": "czech_female_5_v7",
+      "language": "cs"
+    },
+    {
+      "id": "czech_female_2_v2",
+      "language": "cs"
+    },
+    {
+      "id": "finnish_male_3_v1",
+      "language": "fi"
+    },
+    {
+      "id": "finnish_male_1_v2",
+      "language": "fi"
+    },
+    {
+      "id": "finnish_female_4_v1",
+      "language": "fi"
+    },
+    {
+      "id": "hindi_male_1_v2",
+      "language": "hi"
+    },
+    {
+      "id": "hindi_female_2_v1",
+      "language": "hi"
+    },
+    {
+      "id": "hindi_female_1_v2",
+      "language": "hi"
+    }
+  ]
+}

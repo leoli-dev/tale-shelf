@@ -1,0 +1,187 @@
+.section-main {
+  overflow-anchor: none;
+}
+/* Blank source lines keep their original paragraph node, offset and order for
+   keyboard and bookmark positioning, but render as a compact separator rather
+   than a full empty line. A single blank line adds only a small gap; extra
+   consecutive blank lines retain some breathing room. The blank bookmark
+   control stays out of layout so it cannot cover adjacent text or take
+   invisible focus. A blank line that already carries a bookmark keeps enough
+   height for the marker (top .55em + 14px in SectionBookmarks.css) so the
+   existing marker stays visible without overlapping adjacent markers. */
+.rl-body p.rl-empty {
+  height: .35em;
+  min-height: 0;
+  padding: 0;
+  margin-bottom: 0;
+  line-height: 0;
+  text-indent: 0;
+}
+.rl-body p.rl-empty > .reading-paragraph-text br {
+  display: none;
+}
+.rl-body p.rl-empty + p.rl-empty {
+  height: .75em;
+}
+.rl-body p.rl-empty[data-has-bookmark=true] {
+  height: calc(.55em + 14px);
+}
+.rl-body p.rl-empty + p.rl-empty[data-has-bookmark=true] {
+  height: calc(.55em + 14px);
+}
+.rl-body p.rl-empty > .ts-button {
+  display: none;
+}
+.rl-body p.rl-empty:focus-visible {
+  outline-offset: 1px;
+}
+::highlight(taleshelf-current) {
+  background-color: var(--read-along-word-bg);
+  color: var(--read-along-word-ink);
+}
+.rl-body p:is(.rl-block, [data-rl-current="true"]) {
+  position: relative;
+  border-radius: 6px;
+  background: var(--read-along-paragraph-bg);
+}
+.rl-body p:is(.rl-block, [data-rl-current="true"]):not(.tapped):not(.bookmark-flash) {
+  box-shadow: 0 0 0 3px var(--read-along-paragraph-bg);
+}
+.rl-body p:is(.rl-block, [data-rl-current="true"])::before {
+  content: "";
+  position: absolute;
+  left: -20px;
+  top: 0.35em;
+  bottom: 0.35em;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.rl-body.paused p:is(.rl-block, [data-rl-current="true"]) {
+  background: var(--read-along-paragraph-paused-bg);
+}
+.rl-body.paused p:is(.rl-block, [data-rl-current="true"]):not(.tapped):not(.bookmark-flash) {
+  box-shadow: 0 0 0 3px var(--read-along-paragraph-paused-bg);
+}
+.rl-body.paused p:is(.rl-block, [data-rl-current="true"])::before {
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+@media (min-width: 768px) {
+  /* Keep the inherited 44px bookmark target; only clear its glyph from the rail. */
+  .rl-body p:is(.rl-block, [data-rl-current="true"]) > .ts-button .ui-icon {
+    transform: translateX(4px);
+  }
+}
+.rl-body p:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+.rl-body.on p {
+  cursor: pointer;
+}
+.rl-body p.tapped {
+  background: var(--hover);
+  box-shadow: none;
+  border-radius: 6px 6px 0 0;
+  margin-bottom: 0;
+}
+.rl-actrow {
+  display: flex;
+  justify-content: flex-end;
+  padding: 4px 4px 8px;
+  margin: 0 0 0.65em;
+  border-radius: 0 0 6px 6px;
+  background: var(--hover);
+}
+.rl-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid var(--player-border);
+  background: var(--sheet);
+  color: var(--ink);
+  box-shadow: 0 4px 12px var(--shadow);
+  font: 600 14px var(--sans);
+  letter-spacing: 0;
+  cursor: pointer;
+}
+.rl-pill .ui-icon {
+  width: 16px;
+  height: 16px;
+  color: var(--accent);
+}
+.rl-pill:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+.rl-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 22px;
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.rl-status a {
+  color: var(--accent);
+}
+.rl-rejoin-row {
+  display: flex;
+  justify-content: center;
+  margin: 0 12px 8px;
+}
+.rl-rejoin {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 999px;
+  border: 1px solid var(--player-border);
+  background: var(--player-surface);
+  backdrop-filter: var(--player-filter);
+  color: var(--ink);
+  box-shadow: 0 12px 30px -10px var(--player-shadow);
+  font: 600 14px var(--sans);
+  cursor: pointer;
+}
+.rl-rejoin .ui-icon {
+  width: 18px;
+  height: 18px;
+  color: var(--accent);
+}
+.rl-rejoin:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+@media (max-width: 767px) {
+  .rl-body p:is(.rl-block, [data-rl-current="true"])::before {
+    left: -12px;
+  }
+}
+::highlight(taleshelf-warning) {
+  background-color: var(--read-along-paragraph-bg);
+  color: inherit;
+}
+.rl-body p[data-warning-highlight] {
+  position: relative;
+  border-radius: 6px;
+  background: var(--read-along-paragraph-bg);
+  box-shadow: 0 0 0 3px var(--read-along-paragraph-bg);
+}
+.rl-body p[data-warning-highlight]::before {
+  content: "";
+  position: absolute;
+  left: -20px;
+  top: 0.35em;
+  bottom: 0.35em;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--warn);
+}

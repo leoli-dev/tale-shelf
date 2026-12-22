@@ -1,0 +1,227 @@
+:where(html[data-site-style="reading-room"]) .account-card {
+  min-width: 0;
+  margin: 0 0 18px;
+  padding: clamp(20px, 3vw, 34px);
+  background: var(--sheet);
+  border: 1px solid var(--panel-border);
+  border-radius: 16px;
+  font: 16px/1.65 var(--sans);
+  overflow-wrap: anywhere;
+}
+:where(html[data-site-style="reading-room"]) .account-card h2 {
+  font-size: 20px;
+  line-height: 1.65;
+  margin: 0 0 12px;
+}
+:where(html[data-site-style="reading-room"]) .account-page p,
+:where(html[data-site-style="reading-room"]) .account-card p {
+  color: var(--muted);
+  line-height: 1.65;
+}
+:where(html[data-site-style="reading-room"]) .account-card > * + * {
+  margin-top: 15px;
+}
+:where(html[data-site-style="reading-room"]) .account-card form,
+:where(html[data-site-style="reading-room"]) .account-card fieldset {
+  display: grid;
+  gap: 16px;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+:where(html[data-site-style="reading-room"]) .account-card form fieldset {
+  margin: 0;
+}
+:where(html[data-site-style="reading-room"]) .account-card label {
+  display: grid;
+  gap: 6px;
+  color: var(--ink);
+  font-weight: 500;
+}
+:where(html[data-site-style="reading-room"]) .account-card input:not([type='checkbox'], [type='range'], [type='radio']) {
+  width: 100%;
+  min-width: 0;
+  min-height: 46px;
+  padding: 9px 15px;
+  border: 1px solid var(--control-border);
+  border-radius: 9px;
+  color: var(--ink);
+  background: var(--ground);
+}
+:where(html[data-site-style="reading-room"]) .account-card label.account-remember {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  margin-block: -8.8px;
+  width: fit-content;
+  cursor: pointer;
+}
+:where(html[data-site-style="reading-room"]) .account-remember input {
+  width: 13px;
+  height: 13px;
+  margin: 0 3px 0 4px;
+}
+:where(html[data-site-style="reading-room"]) .account-card form > button,
+:where(html[data-site-style="reading-room"]) .account-card fieldset > button {
+  justify-self: start;
+}
+:where(html[data-site-style="reading-room"]) .account-card .ts-button,
+:where(html[data-site-style="reading-room"]) .account-card .action,
+:where(html[data-site-style="reading-room"]) .account-content > button {
+  border-radius: 9px;
+  min-height: 46px;
+}
+:where(html[data-site-style="reading-room"]) .account-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+:where(html[data-site-style="reading-room"]) .account-card [tabindex='-1']:focus {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+:where(html[data-site-style="reading-room"]) .account-denial {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 16px;
+  margin-bottom: 16px;
+  border: 1px solid var(--control-border);
+  border-radius: 10px;
+  background: var(--sheet);
+}
+:where(html[data-site-style="reading-room"]) .account-denial button {
+  margin-left: auto;
+}
+:where(html[data-site-style="reading-room"]) .account-page {
+  width: 100%;
+  min-height: 100dvh;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: min(52%, 90dvh) minmax(0, 1fr);
+}
+:where(html[data-site-style="reading-room"]) .account-art {
+  background: var(--account-scene-surface) url(/brand/reading.webp) 38% center / cover;
+}
+:where(html[data-site-style="reading-room"]) .account-content {
+  align-self: center;
+  width: min(100%, 490px);
+  margin: auto;
+  padding: 44px clamp(28px, 4vw, 56px);
+}
+:where(html[data-site-style="reading-room"]) .account-content .brand {
+  margin-bottom: clamp(32px, 7vh, 80px);
+}
+:where(html[data-site-style="reading-room"]) .account-content h1 {
+  font: 700 clamp(26px, 2.6vw, 32px)/1.35 var(--serif);
+  letter-spacing: 0.025em;
+  margin: 0 0 12px;
+}
+:where(html[data-site-style="reading-room"]) .account-content .account-card {
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: 14px;
+  margin: 0;
+}
+:where(html[data-site-style="reading-room"]) .account-content p {
+  font-size: 15px;
+}
+:where(html[data-site-style="reading-room"]) .account-content .account-card form {
+  margin-top: 32px;
+}
+:where(html[data-site-style="reading-room"]) .account-content fieldset {
+  gap: 20px;
+}
+:where(html[data-site-style="reading-room"]) .account-content .account-card input:not([type='checkbox'], [type='range'], [type='radio']) {
+  background: var(--surface);
+  border-color: color-mix(in srgb, var(--ink) 22%, transparent);
+  min-height: 50px;
+}
+:where(html[data-site-style="reading-room"]) .account-content .account-remember {
+  font-weight: 400;
+  color: var(--ink-2);
+}
+:where(html[data-site-style="reading-room"]) .account-content .account-remember input {
+  width: 16px;
+  height: 16px;
+  margin-left: 0;
+}
+:where(html[data-site-style="reading-room"]) .account-content .ts-primary {
+  width: 100%;
+  font-size: 16px;
+  min-height: 50px;
+}
+:where(html[data-site-style="reading-room"]) .account-content > .ts-button,
+:where(html[data-site-style="reading-room"]) .account-content > p + .account-card {
+  margin-top: 24px;
+}
+:where(html[data-site-style="reading-room"]) .account-content [role='alert'] {
+  color: var(--danger);
+}
+@media (max-width: 760px) {
+  :where(html[data-site-style="reading-room"]) .account-page {
+    display: block;
+  }
+  :where(html[data-site-style="reading-room"]) .account-art {
+    height: clamp(126px, 26dvh, 240px);
+    background-position: 50% 58%;
+  }
+  :where(html[data-site-style="reading-room"]) .account-content {
+    padding: 26px 24px 44px;
+  }
+  :where(html[data-site-style="reading-room"]) .account-content .brand {
+    margin-bottom: 22px;
+  }
+  :where(html[data-site-style="reading-room"]) .account-content .account-card form {
+    margin-top: 20px;
+  }
+  :where(html[data-site-style="reading-room"]) .account-content fieldset {
+    gap: 14px;
+  }
+  :where(html[data-site-style="reading-room"]) .account-content input {
+    font-size: 16px;
+  }
+}
+
+:where(html[data-site-style="orbit-glass"]) .account-page {
+  width:min(100%,1200px); margin:auto; min-height:100dvh; display:flex;
+  flex-direction:column; justify-content:center; align-items:flex-start;
+  padding:72px clamp(32px,7vw,100px); font-size:15px;
+}
+:where(html[data-site-style="orbit-glass"]) body:has(.account-page) {
+  background:var(--account-scene-surface) url(/brand/horizon.webp) 64% 50% / max(100%,190vh) auto no-repeat;
+}
+:where(html[data-site-style="orbit-glass"]) .account-page .brand { position:absolute; top:32px; }
+:where(html[data-site-style="orbit-glass"]) .account-page h1 { font-size:clamp(26px,3vw,32px); font-weight:500; line-height:1.4; letter-spacing:.02em; }
+:where(html[data-site-style="orbit-glass"]) .account-card { min-width:0; margin-bottom:18px; padding:24px; background:var(--panel-surface); border:1px solid var(--panel-border); border-radius:var(--radius); overflow-wrap:anywhere; }
+:where(html[data-site-style="orbit-glass"]) .account-page .account-card { width:min(100%,370px); margin:10px 0 0; padding:0; background:none; border:0; }
+:where(html[data-site-style="orbit-glass"]) .account-card h2 { font-size:19px; margin-bottom:12px; }
+:where(html[data-site-style="orbit-glass"]) .account-page p,:where(html[data-site-style="orbit-glass"]) .account-card p { color:var(--muted); }
+:where(html[data-site-style="orbit-glass"]) .account-page [role=alert] { color:var(--danger); }
+:where(html[data-site-style="orbit-glass"]) .account-card > * + * { margin-top:18px; }
+:where(html[data-site-style="orbit-glass"]) .account-card form,:where(html[data-site-style="orbit-glass"]) .account-card fieldset { display:grid; gap:18px; border:0; padding:0; min-width:0; }
+:where(html[data-site-style="orbit-glass"]) .account-card form fieldset { margin:8px 0 0; }
+:where(html[data-site-style="orbit-glass"]) .account-card label { display:grid; gap:8px; color:var(--ink-2); font-weight:500; font-size:14px; }
+:where(html[data-site-style="orbit-glass"]) .account-card input:not([type=checkbox],[type=range],[type=radio]) { width:100%; min-width:0; height:52px; padding:9px 18px; border:1px solid var(--panel-border); border-radius:16px; color:var(--ink); background:var(--hover); backdrop-filter:var(--panel-filter); box-shadow:inset 0 1px var(--hairline); font-size:16px; }
+:where(html[data-site-style="orbit-glass"]) .account-card label.account-remember { display:flex; align-items:center; gap:9px; min-height:44px; margin-block:-8px; width:fit-content; cursor:pointer; }
+:where(html[data-site-style="orbit-glass"]) .account-remember input { width:16px; height:16px; margin:0 0 0 3px; }
+:where(html[data-site-style="orbit-glass"]) .account-page .account-card fieldset > button { min-height:52px; font-size:16px; }
+:where(html[data-site-style="orbit-glass"]) .account-actions,:where(html[data-site-style="orbit-glass"]) .account-denial { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+:where(html[data-site-style="orbit-glass"]) .account-card [tabindex="-1"]:focus { outline:3px solid var(--focus); outline-offset:3px; }
+:where(html[data-site-style="orbit-glass"]) .account-denial { padding:10px 16px; margin-bottom:16px; border:1px solid var(--control-border); border-radius:14px; background:var(--sheet); }
+:where(html[data-site-style="orbit-glass"]) .account-denial button { margin-left:auto; }
+:where(html[data-site-style="orbit-glass"]) .account-content > button { margin-top:16px; }
+@media(max-width:767px){
+  :where(html[data-site-style="orbit-glass"]) body:has(.account-page) { background-position:78% 0; background-size:900px auto; }
+  :where(html[data-site-style="orbit-glass"]) .account-page { padding:248px 26px calc(42px + env(safe-area-inset-bottom)); justify-content:flex-start; max-width:430px; }
+  :where(html[data-site-style="orbit-glass"]) .account-page .brand { top:calc(24px + env(safe-area-inset-top)); }
+  :where(html[data-site-style="orbit-glass"]) .account-page .account-card { width:100%; }
+}
+@media(max-height:640px) and (min-width:768px){:where(html[data-site-style="orbit-glass"]) .account-page .brand{position:static;margin-bottom:28px}:where(html[data-site-style="orbit-glass"]) .account-page{padding-block:26px}}
+
+:where(html[data-site-style="orbit-glass"]) .account-content { display:contents; }

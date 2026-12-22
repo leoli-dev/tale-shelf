@@ -1,0 +1,11 @@
+services:
+  api:
+    environment:
+      # 用私有 .env 完成首次建号，登录后清空密码并重建 API 容器。
+      TALESHELF_BOOTSTRAP_ADMIN_PASSWORD: ${TALESHELF_BOOTSTRAP_ADMIN_PASSWORD:-}
+    volumes: ["taleshelf-keyrings:/run/secrets:ro"]
+  worker:
+    volumes: ["taleshelf-keyrings:/run/secrets:ro"]
+volumes:
+  taleshelf-keyrings:
+    external: true

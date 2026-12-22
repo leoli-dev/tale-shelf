@@ -1,0 +1,61 @@
+{
+  "source": "reader-settings",
+  "files": {
+    "reader-settings-390-dark-normal.png": {
+      "sha256": "14cc07acb93187f903e29bc94000a0a42c3e7abd6d9067fd1fbfd4c702c920bf",
+      "theme": "dark",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "dialog": {
+        "x": 0,
+        "y": 302,
+        "width": 390,
+        "height": 542
+      }
+    },
+    "reader-settings-390-light-normal.png": {
+      "sha256": "79046bed7bbb1bd12471f99082f5878cea31da24968edcd1aba602311c357736",
+      "theme": "light",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "dialog": {
+        "x": 0,
+        "y": 302,
+        "width": 390,
+        "height": 542
+      }
+    },
+    "reader-settings-1440-dark-normal.png": {
+      "sha256": "d65df1a00f5953db7fc90460aed35d71e6978cbae3a1aa3fd3c02c0b82841618",
+      "theme": "dark",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "dialog": {
+        "x": 500,
+        "y": 180,
+        "width": 440,
+        "height": 540
+      }
+    },
+    "reader-settings-1440-light-normal.png": {
+      "sha256": "61eb1a1df00d523d2c277f3a1015c033e058f2d78c300303ffc4940d3de44f04",
+      "theme": "light",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "dialog": {
+        "x": 500,
+        "y": 180,
+        "width": 440,
+        "height": 540
+      }
+    }
+  }
+}

@@ -1,0 +1,29 @@
+.queue-filters {
+  display:grid;
+  grid-template-columns:1fr minmax(0,180px) minmax(0,180px);
+  align-items:center;
+  gap:12px;
+  margin-bottom:18px;
+}
+.queue-filters .p0-select {width:100%;min-width:0;height:44px;font-size:14px;text-overflow:ellipsis}
+.queue-filters .ts-segmented {justify-self:start}
+.queue-filters .ts-segmented label > span {min-height:44px;font-size:14px;font-weight:600;gap:8px}
+.queue-filters .ts-segmented .n {
+  font-size:12px;
+  font-variant-numeric:tabular-nums;
+  color:var(--muted);
+  min-height:0;
+  min-width:0;
+  padding:0;
+  background:none;
+}
+.queue-filters .ts-segmented input:checked + span,
+.queue-filters .ts-segmented input:checked + span .n {color:var(--accent)}
+@container (max-width:740px) {
+  .queue-filters {grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .queue-filters .ts-segmented {grid-column:1/-1;justify-self:stretch;display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+  .queue-filters .ts-segmented label > span {width:100%;padding:0 3px;gap:4px;font-size:13px}
+}
+@container (max-width:305px) {
+  .queue-filters .ts-segmented label > span {flex-direction:column;gap:0;line-height:1.4}
+}

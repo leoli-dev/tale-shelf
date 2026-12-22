@@ -1,0 +1,45 @@
+[package]
+name = "taleshelf"
+version = "0.1.0"
+edition = "2021"
+license-file = "LICENSE"
+
+[dependencies]
+axum = { version = "0.8", features = ["multipart"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "time", "fs", "io-util", "process"] }
+tokio-util = { version = "0.7", features = ["io"] }
+uuid = { version = "=1.17.0", features = ["v4"] }
+sqlx = { version = "=0.8.6", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+fs2 = "0.4.3"
+chrono = { version = "0.4.41", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "float_roundtrip", "raw_value"] }
+encoding_rs = "=0.8.35"
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+unicode-segmentation = "=1.12.0"
+unicode-normalization = "=0.1.26"
+unicode-properties = { version = "=0.1.5", default-features = false, features = ["general-category"] }
+tempfile = "3"
+argon2 = { version = "0.5.3", features = ["std"] }
+rand_core = { version = "0.6.4", features = ["getrandom"] }
+base64 = "0.22.1"
+sha2 = "0.10.9"
+tar = "0.4.44"
+libc = "0.2"
+hmac = "0.12.1"
+httpdate = "=1.0.3"
+subtle = "2.6.1"
+aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
+zeroize = "1"
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "json", "stream", "multipart"] }
+rustfft = { version = "6.4.1", default-features = false }
+pinyin = { version = "=0.11.0", default-features = false, features = ["with_tone_num_end", "heteronym"] }
+hanconv = { version = "=0.6.0", default-features = false }
+
+[dev-dependencies]
+http-body = "=1.1.0"
+tower = { version = "0.5", features = ["util"] }
+
+[[example]]
+name = "acoustic-replay"
+path = "src/audio/acoustics/replay.rs"
