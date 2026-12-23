@@ -390,6 +390,35 @@ test('an invalidated advertised effective rendition does not fall back before th
  try{const entry=await e.bookEntry(book);changed=true;await e.startBookEntry('book',entry);assert.equal(a.src,'');assert.match(e.state.error,/入口已更新/);const refreshed=await e.bookEntry(book);await e.startBookEntry('book',refreshed);assert.equal(e.state.rendition.id,'alternate');}finally{e.dispose();}
 });
 
+test('paragraph playback rejects a replaced voice or revision before applying its cue', async () => {
+ for (const change of [
+  {effective_rendition_id:'alternate'},
+  {current_revision_id:'new'},
+  {items:[{...rendition('first'),revision_id:'old',is_current_revision:false}]},
+ ]) {
+  const {engine, audio} = fixture(path => path === '/sections/{id}/audio' ? {...view('first'), ...change} : undefined);
+  try {
+   await engine.startFromCue('book','first',rendition('first'),12500);
+   assert.match(engine.state.error,/已更新/);
+   assert.equal(audio.src,'');
+   assert.equal(audio.paused,true);
+  } finally { engine.dispose(); }
+ }
+});
+
+test('a later track selection supersedes a paragraph start waiting for metadata', async () => {
+ const {engine, audio} = fixture();
+ audio.load = () => {};
+ try {
+  await engine.startFromCue('book','first',rendition('first'),12500);
+  await engine.start('book','last');
+  audio.dispatchEvent(new Event('loadedmetadata'));
+  assert.equal(engine.state.rendition.id,'last');
+  assert.equal(audio.currentTime,0);
+  assert.equal(audio.paused,false);
+ } finally { engine.dispose(); }
+});
+
 test('late prior-intent progress cannot change the reporting floor of a fresh start',async()=>{
  let release,reads=0;const writes=[];const {engine:e,audio:a}=fixture((p,o)=>{if(p==='/playback/progress'){if(o.method){writes.push(JSON.parse(o.body));return Promise.resolve();}if(++reads===1)return new Promise(resolve=>release=()=>resolve({items:[{rendition_id:'first',position_ms:50000,duration_ms:60000,completed:false,client_ts_ms:2}]}));return{items:[{rendition_id:'first',position_ms:13000,duration_ms:60000,completed:false,client_ts_ms:1}]};}});
  try{const stale=e.progress('first');await e.startBookEntry('book',{sectionId:'first',renditionId:'first',resume:false});assert.equal(a.currentTime,0);release();await stale;e.report('hidden');assert.equal(writes.at(-1).position_ms,0);}finally{e.dispose();}

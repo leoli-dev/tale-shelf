@@ -370,6 +370,99 @@ function setupDomEnv() {
   };
 }
 
+test('browsing another section offers its own paragraph cues without moving the playing track until activation', async () => {
+  const env = setupDomEnv();
+  env.win.getSelection = () => null;
+  const sections = ['s8', 's9'].map(id => ({ id, title: id, version: 1, char_count: 5 }));
+  const directory = { id: 'b1', title: '书', author: '', version: 1, cover_url: null,
+    chapters: [{ id: 'c2', title: '章', version: 1, sections }] };
+  const audioFor = id => ({
+    section_id: id, current_revision_id: 'rev-' + id, selected_rendition_id: null,
+    effective_rendition_id: 'audio-' + id, active_jobs: [],
+    items: [{
+      id: 'audio-' + id, revision_id: 'rev-' + id, is_current_revision: true, revision_number: 1,
+      provider_label: '合成', model_display_name: '模型', voice_display_name: '声音', options: {},
+      duration_ms: 60000, byte_size: 1000, created_at_ms: 1, file_url: '/api/v1/audio/audio-' + id + '/file',
+    }],
+  });
+  const snapshot = {
+    section: { id: 's9', book_id: 'b1', current_revision: { id: 'rev-s9', number: 1 } },
+    body: { revision_id: 'rev-s9', text: '甲乙\n丙丁', char_count: 5 }, directory,
+  };
+  const reads = [], starts = [], writes = [];
+  const api = {
+    async request(path, options) {
+      if (path === '/books/{id}') return directory;
+      if (path === '/sections/{id}/audio') return audioFor(options.pathParams.id);
+      if (path === '/playback/progress' && options.method === 'PUT') return writes.push(JSON.parse(options.body));
+      if (path === '/playback/progress') return { items: [{
+        rendition_id: options.query.rendition_ids, position_ms: 42000, duration_ms: 60000, completed: false, client_ts_ms: 1,
+      }] };
+      throw Error(path);
+    },
+    async requestWithMeta(path, options) {
+      if (path === '/me/preferences') return { body: {
+        theme: 'light', font_family: 'serif', font_size: 18, line_height: 1.8, reader_width: 'medium',
+        style: 'reading-room', reader_background: 'theme', reader_text: 'theme', playback_rate: 1,
+      }, etag: '"1"' };
+      reads.push(options.pathParams.id);
+      return {
+        body: { version: 1, granularity: 'chunk', chunks: [
+          { range: [0, 3], start: 0, end: 12.375 }, { range: [3, 5], start: 12.375, end: 60 },
+        ] },
+        headers: new Headers({ 'x-rendition-id': 'audio-s9', 'x-section-id': 's9',
+          'x-revision-id': 'rev-s9', 'x-current-revision-id': 'rev-s9', 'x-alignment-status': 'done' }),
+      };
+    },
+  };
+  const media = Object.assign(new EventTarget(), {
+    dataset: {}, duration: 60, currentTime: 0, paused: true, src: '',
+    getAttribute() { return this.src; },
+    removeAttribute() { this.src = ''; },
+    load() { if (this.src && this.dataset.rendition === 'audio-s8') this.dispatchEvent(new Event('loadedmetadata')); },
+    pause() { this.paused = true; },
+    async play() { starts.push([this.dataset.rendition, this.currentTime]); this.paused = false; },
+  });
+  let player, tree;
+  function Reader() {
+    player = usePlayer();
+    return React.createElement(ReadAlong, { api, snapshot, audio: audioFor('s9'),
+      enabled: true, activeParagraph: 0, setActiveParagraph() {}, suspended: false });
+  }
+  try {
+    await act(async () => {
+      tree = create(React.createElement(PreferencesProvider, { api, actor: 'test' },
+        React.createElement(PlayerProvider, { api }, React.createElement(Reader))),
+      { createNodeMock: el => el.type === 'audio' ? media : null });
+    });
+    await act(async () => player.start('b1', 's8'));
+    const paragraphs = () => tree.root.findAllByType('p').filter(p => p.props['data-start'] !== undefined);
+    const target = { closest: () => null, isConnected: true };
+    await act(async () => paragraphs()[1].props.onClick({ target, currentTarget: target, detail: 1 }));
+    const pill = tree.root.findByProps({ className: 'rl-pill' });
+    assert.ok(pill.children.includes('从所在块开头播放'));
+    assert.deepEqual(reads, ['audio-s9']);
+    assert.ok(paragraphs().every(p => !p.props.className.includes('rl-block')));
+    assert.deepEqual(starts, [['audio-s8', 39]]);
+    assert.equal(media.paused, false);
+    assert.equal(writes.length, 0);
+    await act(async () => pill.props.onClick());
+    assert.equal(player.snapshot().phase, 'loading');
+    assert.equal(starts.length, 1);
+    await act(async () => media.dispatchEvent(new Event('loadedmetadata')));
+    assert.deepEqual(starts, [['audio-s8', 39], ['audio-s9', 12.375]]);
+    assert.deepEqual(reads, ['audio-s9'], 'loading the target keeps the same validated map');
+    assert.equal(player.snapshot().phase, 'playing');
+    assert.equal(writes.at(-1).rendition_id, 'audio-s9');
+    assert.equal(writes.at(-1).position_ms, 12375);
+    assert.ok(paragraphs()[1].props.className.includes('rl-block'));
+    assert.equal(paragraphs()[1].props.tabIndex, 0);
+  } finally {
+    await act(async () => tree?.unmount());
+    env.restore();
+  }
+});
+
 test('read-along follows a completed section across chapters only after the next audio starts', async (t) => {
   const sections = ['s9', 's10', 's11'].map((id, i) => ({
     id, title: id, position: i === 2 ? 1 : 0, version: 1, char_count: 2, revision_number: 1,
