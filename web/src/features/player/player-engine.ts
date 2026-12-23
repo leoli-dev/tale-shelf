@@ -1,13 +1,13 @@
 import {ApiError} from '../../api/client.ts';
 import {book,json,message,type Api,type Book} from '../library/data.ts';
-import {audioView,type SectionAudio} from '../tts/audio-data.ts';
+import {audioView,type Rendition,type SectionAudio} from '../tts/audio-data.ts';
 import {initialState,nextIndex,resumePosition,sequence,sleepDue,type PlayerState} from './player-store.ts';
 import {ProgressReporter,type ReportReason} from './progress-reporter.ts';
 import {clearMediaSession,installMediaSession,mediaPosition} from './media-session.ts';
 import {progressItems,listeningView,type Progress} from './playback-data.ts';
 export type BookEntry={sectionId:string;renditionId:string;resume:boolean};
 // Validate a displayed CTA once; subsequent retries retain its resolved rendition.
-type BookStart=BookEntry&{verifyEffective?:boolean};
+type BookStart=BookEntry&{verifyEffective?:boolean;cue?:{revisionId:string;startMs:number}};
 // Same-session media fault recovery retains the interrupted rendition's live position
 // and reporting state, distinct from active resume (which applies a 3-second lead-in).
 type MediaRecovery={kind:'recovery';renditionId:string;position:number;explicitSeek:boolean;unreportedSeek:boolean;resumeFloor:number;resumeCompleted:boolean;reportingCheckpoint:Progress|undefined};
@@ -275,6 +275,13 @@ export class PlayerEngine {
   if(!this.desiredPlaying&&!p.explicit)this.reset();
  }
  startBookEntry(bookId:string,entry:BookEntry){return this.start(bookId,entry.sectionId,entry.renditionId,{...entry,verifyEffective:true});}
+ startFromCue(bookId:string,sectionId:string,rendition:Rendition,startMs:number){
+  if(!Number.isFinite(startMs)||startMs<0)return;
+  return this.start(bookId,sectionId,rendition.id,{
+   sectionId,renditionId:rendition.id,resume:false,verifyEffective:true,
+   cue:{revisionId:rendition.revision_id,startMs}
+  });
+ }
  async start(bookId:string,sectionId?:string,renditionId?:string,entry?:BookStart,prepareOwner?:object,preparedRevision?:string){
   if(!prepareOwner&&!entry&&this.state.phase==='ready'&&this.state.book?.id===bookId&&this.state.queue[this.state.index]?.id===sectionId&&(!renditionId||renditionId===this.state.rendition?.id)){await this.play();return;}
   if(this.active){const prior=this.startingBook;if(prior&&!this.preferenceGate)this.bookRates.set(prior,this.state.rate);}
@@ -312,6 +319,7 @@ export class PlayerEngine {
    const r=this.resolveTargetRendition(v,renditionId,next);
    if(!r){this.loadIntent.continuation=undefined;if(this.preparation){this.reset();return;}const clearEnd=this.state.sleep?.kind==='end'?{sleep:null}:{};if(renditionId){this.patch({phase:'paused',versions:v.items,error:'这个声音版本已被删除，请重新选择。',...clearEnd});return;}this.patch({phase:'waiting_next',waiting:v,versions:v.items,...clearEnd});this.pollAt=Date.now();return;}
    if(this.forgottenRenditions.has(r.id))throw Error('这个声音版本已被删除，请重新选择。');
+   if(entry?.cue&&(v.current_revision_id!==entry.cue.revisionId||r.revision_id!==entry.cue.revisionId||!r.is_current_revision))throw Error('正文版本已更新，请重新选择播放位置。');
    const intent=this.loadIntent;
    if(next&&next.renditionId!==r.id)intent.continuation={kind:'candidate',renditionId:r.id};
    if(intent.continuation?.kind==='candidate'){
@@ -336,8 +344,7 @@ export class PlayerEngine {
    if(!this.valid(n))return;
    const items=progressItems(result,r.id);
    a.dataset.rendition=r.id;this.patch({rendition:r,versions:v.items,...(this.state.sleep?.kind==='end'&&this.state.sleep.rendition!==r.id?{sleep:null}:{})});const progress=this.reporter.reconcile(r.id,items[0],fence);if(this.minimumProgressTs.has(r.id)&&this.minimumProgressTs.get(r.id)! >(progress?.client_ts_ms??-1))throw Error('收听位置读取失败，请重试。');
-   // A real media request can outlive the first progress read. Choose the resume atomically
-   // with its reporting floor at metadata; an explicit fresh start deliberately chooses zero.
+   // Apply an explicit paragraph start before play, with no resume lead-in or saved progress floor.
    // Keep fault recovery / unconfirmed substitution context until playback succeeds or an explicit switch occurs.
    const metadata=()=>{
     if(!this.valid(n)||this.failedMediaSerial===n)return;
@@ -357,8 +364,8 @@ export class PlayerEngine {
      const fresh=entry?.resume===false;
      this.resumeFloor=!fresh&&latest&&!latest.completed?latest.position_ms:0;
      this.resumeCompleted=false;
-     if(!unconfirmed&&intent.entry)intent.entry={...intent.entry,resume:true};
-     a.currentTime=Math.min(fresh?0:resumePosition(latest),maxTime);
+     if(!unconfirmed&&intent.entry)intent.entry={...intent.entry,resume:true,cue:undefined};
+     a.currentTime=Math.min(fresh?(entry.cue?.startMs??0)/1000:resumePosition(latest),maxTime);
     }
     a.playbackRate=this.state.rate;
     const replay=entry?.resume===false||!!latest?.completed;

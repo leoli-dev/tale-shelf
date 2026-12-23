@@ -209,51 +209,41 @@ export function ReadAlong({
     !!locateRequest &&
     locateRequest.visitId === currentVisitId &&
     locateRequest.sectionId === section.id;
-  const locateAudioMatched =
+  const currentText =
+    snapshotMatchesRoute && !suspended && body.revision_id === section.current_revision.id;
+  const audioMatchesPage =
     audio?.section_id === section.id &&
-    audio.current_revision_id === section.current_revision.id &&
-    audio.items.some((r) => r.id === rendition?.id);
-  const locateIdentityMatches =
-    locateMatchesPage &&
-    !suspended &&
-    !state.error &&
-    ["ready", "playing", "paused", "ended"].includes(state.phase) &&
-    track?.id === section.id &&
-    !!locateRequest.renditionId &&
-    rendition?.id === locateRequest.renditionId &&
-    rendition.revision_id === body.revision_id &&
-    body.revision_id === section.current_revision.id;
-  const locateEligible = locateIdentityMatches && locateAudioMatched;
-  const followScope =
-    snapshotMatchesRoute &&
-    enabled &&
-    !suspended &&
+    audio.current_revision_id === section.current_revision.id;
+  const audioIncludesPlayer = audioMatchesPage && audio.items.some((r) => r.id === rendition?.id);
+  const playerMatchesText =
+    currentText &&
     !state.error &&
     track?.id === section.id &&
     !!rendition?.id &&
-    rendition.revision_id === body.revision_id &&
-    body.revision_id === section.current_revision.id &&
-    (!audio ||
-      (audio.section_id === section.id &&
-        audio.current_revision_id === section.current_revision.id &&
-        audio.items.some((r) => r.id === rendition.id)));
+    rendition.revision_id === body.revision_id;
+  const locateIdentityMatches =
+    locateMatchesPage &&
+    playerMatchesText &&
+    ["ready", "playing", "paused", "ended"].includes(state.phase) &&
+    !!locateRequest.renditionId &&
+    rendition.id === locateRequest.renditionId;
+  const locateEligible = locateIdentityMatches && audioIncludesPlayer;
+  const followScope = enabled && playerMatchesText && (!audio || audioIncludesPlayer);
+  const followEligible = followScope && audioIncludesPlayer && ["ready", "playing", "paused"].includes(state.phase);
+  // Keep the viewed section's map through a source switch. Only the matching
+  // player may drive highlighting, scrolling and explicit player location.
+  const otherSection = !!track && track.id !== section.id;
+  const effectiveAudio = audio?.items.find((r) => r.is_current_revision && r.id === audio.effective_rendition_id);
+  const canLoadPageTimings =
+    enabled && currentText && audioMatchesPage && effectiveAudio?.revision_id === body.revision_id &&
+    (otherSection || state.phase === "loading");
+  const timingRendition = followEligible || locateEligible ? rendition : canLoadPageTimings ? effectiveAudio : undefined;
   const textIndex = useMemo(() => revisionIndex(body.text), [body.revision_id, body.text]);
   const timingIdentity = useMemo(() => ({section:section.id,revision:body.revision_id,current:section.current_revision.id}), [section.id,body.revision_id,section.current_revision.id]);
-  const timingScope =
-    snapshotMatchesRoute &&
-    (enabled || locateEligible) &&
-    !suspended &&
-    !state.error &&
-    ["ready", "playing", "paused", ...(locateEligible ? ["ended"] : [])].includes(state.phase) &&
-    track?.id === section.id &&
-    rendition?.revision_id === body.revision_id &&
-    body.revision_id === section.current_revision.id &&
-    audio?.section_id === section.id &&
-    audio.items.some((r) => r.id === rendition?.id);
   const { value, error, retry, status: alignmentStatus, audioIncomplete } = useReadAlong(
     api,
-    timingScope,
-    rendition?.id,
+    !!timingRendition,
+    timingRendition?.id,
     `${section.id}:${body.revision_id}:${section.current_revision.id}:${audio?.current_revision_id ?? ""}`,
     textIndex,
     timingIdentity,
@@ -275,37 +265,28 @@ export function ReadAlong({
     wordMode || wordParagraphFallback
       ? value?.chunks
       : value?.fallbackChunks ?? value?.chunks;
-  const currentAudio = audio?.items.find((r) => r.is_current_revision && r.id === audio.effective_rendition_id) ?? audio?.items.find((r) => r.is_current_revision && !r.repair_of);
+  const currentAudio = effectiveAudio ?? audio?.items.find((r) => r.is_current_revision && !r.repair_of);
   const timingsValid =
-    snapshotMatchesRoute &&
-    !suspended &&
-    !state.error &&
-    audio?.section_id === section.id &&
-    audio.current_revision_id === section.current_revision.id &&
-    audio.items.some((r) => r.id === rendition?.id) &&
-    track?.id === section.id &&
-    rendition?.revision_id === body.revision_id &&
-    body.revision_id === section.current_revision.id &&
-    value?.revision_id === body.revision_id &&
+    !!timingRendition &&
+    value?.rendition_id === timingRendition.id &&
+    value.revision_id === body.revision_id &&
     value.current_revision_id === section.current_revision.id &&
     value.section_id === section.id &&
     ["chunk", "word"].includes(value.quality) &&
     (wordMode || wordParagraphFallback
       ? value.chunks.length > 0
       : visibleCues?.at(-1)?.end_char === body.char_count);
-  const matching =
-    enabled &&
-    ["ready", "playing", "paused"].includes(state.phase) &&
-    timingsValid;
+  const matching = followEligible && timingsValid;
+  const canPlayParagraph = timingsValid && (followEligible || otherSection);
   const locateReady = locateEligible && timingsValid;
-  const cues = useMemo(() => (matching ? visibleCues! : []), [matching, visibleCues]);
+  const cues = useMemo(() => (canPlayParagraph ? visibleCues! : []), [canPlayParagraph, visibleCues]);
   const locateCues = useMemo(
     () => (matching || locateReady ? visibleCues! : []),
     [matching, locateReady, visibleCues],
   );
-  const index = cueAt(cues, (wordMode ? player.mediaElement?.currentTime ?? state.position : state.position) * 1000),
+  const index = matching ? cueAt(cues, (wordMode ? player.mediaElement?.currentTime ?? state.position : state.position) * 1000) : -1,
     cue = cues[index];
-  const identity = `${section.id}:${body.revision_id}:${rendition?.id ?? ""}`;
+  const identity = `${section.id}:${body.revision_id}:${timingRendition?.id ?? rendition?.id ?? ""}`;
   const [holdIdentity, setHoldIdentity] = useState<string | null>(null),
     [roving, setRoving] = useState(0),
     [tapped, setTapped] = useState<number | null>(null),
@@ -396,6 +377,7 @@ export function ReadAlong({
   const current = useRef({
     first,
     matching,
+    canPlayParagraph,
     followScope,
     visitId: currentVisitId,
     locateReady,
@@ -414,6 +396,7 @@ export function ReadAlong({
   current.current = {
     first,
     matching,
+    canPlayParagraph,
     followScope,
     visitId: currentVisitId,
     locateReady,
@@ -700,7 +683,7 @@ export function ReadAlong({
     // In-place invalidation can remove a focused pill while the reader survives.
     // A real route change owns its own focus; never focus the outgoing reader.
     if (
-      !matching &&
+      !canPlayParagraph &&
       focusRoute.current === section.id &&
       row.current?.contains(document.activeElement)
     ) {
@@ -713,7 +696,7 @@ export function ReadAlong({
       )?.focus({ preventScroll: true });
     }
     focusRoute.current = section.id;
-  }, [matching, identity, section.id]);
+  }, [canPlayParagraph, identity, section.id]);
   useEffect(() => {
     cancelFollow();
     setHoldIdentity(null);
@@ -723,8 +706,8 @@ export function ReadAlong({
   }, [identity, enabled, suspended, cancelFollow]);
   useEffect(() => {
     if (!followScope || state.phase !== "playing") setHoldIdentity(null);
-    if (!matching) setTapped(null);
-  }, [followScope, matching, state.phase]);
+    if (!canPlayParagraph) setTapped(null);
+  }, [followScope, canPlayParagraph, state.phase]);
   useLayoutEffect(() => {
     if (matching && state.phase === "playing") return;
     actionAnchor.current = null;
@@ -1113,7 +1096,7 @@ export function ReadAlong({
       if (audioError) degrade();
       return;
     }
-    if (!locateAudioMatched) {
+    if (!audioIncludesPlayer) {
       degrade();
       return;
     }
@@ -1218,7 +1201,7 @@ export function ReadAlong({
     locateIdentityMatches,
     audio,
     audioError,
-    locateAudioMatched,
+    audioIncludesPlayer,
     locateReady,
     error,
     value,
@@ -1545,10 +1528,12 @@ export function ReadAlong({
   function seek(i: number) {
     const target = ps[i],
       k = paragraphCue(cues, target.start, target.text);
-    if (k < 0 || !matching) return;
+    if (k < 0 || !canPlayParagraph) return;
     dismiss(true, false);
-    explicitFollow.current = `${identity}:${k}`;
-    player.seek(cues[k].start_ms / 1000);
+    if (matching) {
+      explicitFollow.current = `${identity}:${k}`;
+      player.seek(cues[k].start_ms / 1000);
+    }
     const destination =
       wordMode || wordParagraphFallback
         ? paragraphAt(ps, cues[k].start_char)
@@ -1558,6 +1543,10 @@ export function ReadAlong({
     current.current.hold = false;
     setHoldIdentity(null);
     announce(wordMode || wordParagraphFallback ? "从这一段播放" : `从第 ${k + 1} 块开头播放`);
+    if (otherSection) {
+      void player.startFromCue(section.book_id, section.id, timingRendition, cues[k].start_ms);
+      return;
+    }
     // Explicit paragraph activation starts playback; toggling follow alone never does.
     void player.play();
     // A seek can stay in the same chunk, so block-change effects alone would
@@ -1588,7 +1577,7 @@ export function ReadAlong({
       if (!(e.target as Element).closest("button")) setActiveParagraph(start);
       const c = current.current;
       if (
-        c.matching &&
+        c.canPlayParagraph &&
         e.currentTarget.isConnected &&
         e.detail === 1 &&
         !(e.target as Element).closest("button") &&
@@ -1601,7 +1590,7 @@ export function ReadAlong({
         else pointerFocus.current?.focus({ preventScroll: true });
         // Focus handlers can pause, seek or replace this reader. Only
         // a still-valid activation may suspend committed cue motion.
-        if (!e.currentTarget.isConnected || !current.current.matching || current.current.identity !== c.identity)
+        if (!e.currentTarget.isConnected || !current.current.canPlayParagraph || current.current.identity !== c.identity)
           return;
         const media = liveMedia(),
           committed = previousFollow.current;
@@ -1632,7 +1621,7 @@ export function ReadAlong({
   );
   const handleParagraphKeyDown = useCallback(
     (e: ReactKeyboardEvent<HTMLParagraphElement>, i: number) => {
-      if (!current.current.matching || e.target !== e.currentTarget) return;
+      if (!current.current.canPlayParagraph || e.target !== e.currentTarget) return;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
         const next = Math.max(
@@ -1664,9 +1653,10 @@ export function ReadAlong({
       ? "开始播放这一节后高亮朗读位置。"
       : "这一节还没有当前正文的音频。";
   let link = null;
-  if (rendition && track && track.id !== section.id) {
-    label = "不显示跟读";
-    text = `正在播放「${track.title}」，不是这一节。`;
+  if (rendition && otherSection) {
+    label = canPlayParagraph ? "可点选段落播放" : "不显示跟读";
+    text = state.phase === "playing" ? `正在播放「${track.title}」。` : `当前音频为「${track.title}」。`;
+    if (error) text += error;
     if (state.book)
       link = (
         <a href={sectionUrl(state.book.id, track.chapterId, track.id)}>
@@ -1740,9 +1730,9 @@ export function ReadAlong({
         ref={root}
         role="group"
         tabIndex={-1}
-        className={`p0-body rl-body ${matching ? "on" : ""} ${["ready", "paused"].includes(state.phase) ? "paused" : ""}`}
+        className={`p0-body rl-body ${canPlayParagraph ? "on" : ""} ${["ready", "paused"].includes(state.phase) ? "paused" : ""}`}
         aria-label={
-          matching
+          canPlayParagraph
             ? "正文，跟读已打开。方向键选择段落，Enter 从这里播放"
             : "正文"
         }
@@ -1759,7 +1749,7 @@ export function ReadAlong({
               isTapped={tapped === i}
               hasBookmark={bookmarkedStarts.has(p.start)}
               isActive={activeParagraph === p.start}
-              matching={matching}
+              matching={canPlayParagraph}
               isRoving={roving === i}
               bookmarkBusy={bookmarkBusy}
               onParagraphPointerDown={handleParagraphPointerDown}
