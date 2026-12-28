@@ -49,6 +49,7 @@ test('long chapters keep searchable links, window controls and preserve selectio
  const show=async(from,to)=>act(async()=>notify([{target:from,isIntersecting:false},{target:to,isIntersecting:true}]));
  assert.ok(first&&first!==last);
  assert.equal(controls('a').length,2166);
+ assert.equal(controls('a').at(-1).props.id,'book-section-s2165');
  assert.equal(controls('a').at(-1).props.href,'/books/b/chapters/c/sections/s2165');
  assert.ok(controls('button').length>0&&controls('button').length<100);
  await show(first,last);

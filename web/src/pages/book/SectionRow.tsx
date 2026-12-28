@@ -78,6 +78,7 @@ export function SectionRow({
       />}
       {number}
       <a
+        id={`book-section-${section.id}`}
         tabIndex={reordering ? -1 : undefined}
         aria-disabled={reordering || undefined}
         onClick={reordering ? event => event.preventDefault() : undefined}
