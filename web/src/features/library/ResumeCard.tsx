@@ -70,8 +70,11 @@ export function ResumeCard({api,book,readDirectory,fallback}:{api:Api;fallback?:
  if(error)return <p role="alert">{error}<Button onClick={()=>setRetry(n=>n+1)}>重新读取</Button></p>;
  const busy=!!(r||book)&&player.startingBook===(r?.book_id??book?.id)&&state.phase==='loading';
  if(book){
-  const first=book.chapters.flatMap(c=>c.sections.map(s=>({chapter:c,section:s})))[0],entry=initial?.book.id===book.id&&book.chapters.some(c=>c.sections.some(s=>s.id===initial.entry?.sectionId))?initial.entry:null;
-  const entrySection=entry&&book.chapters.flatMap(c=>c.sections).find(s=>s.id===entry.sectionId);
+  const chapter=book.chapters.find(c=>c.sections.length);
+  const first=chapter&&{chapter,section:chapter.sections[0]};
+  const pending=initial?.book.id===book.id?initial.entry:null;
+  const entrySection=pending&&book.chapters.find(c=>c.sections.some(s=>s.id===pending.sectionId))?.sections.find(s=>s.id===pending.sectionId);
+  const entry=entrySection?pending:null;
   const action=r?.kind==='listen'?'继续收听':'继续阅读';
   const label=r?`${action} · ${r.section_title}`:entry?'开始收听':'开始阅读';
   const resumeLabel=r&&<span>{action}<span className="resume-section"> · {r.section_title}</span></span>;
