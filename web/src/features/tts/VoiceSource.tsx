@@ -123,7 +123,7 @@ export function VoiceSource({source:s}:{source:ReturnType<typeof useVoiceSource>
    {s.stale&&<p role="status">原来的模型或录音已不可用，请重新选择。</p>}
    {s.recovery&&policy?.language!=='metadata'&&model?.provider_kind==='voicestudio'&&s.recording?.language==='yue'&&<p role="status">参考录音保留粤语，口音取决于录音。生成语言为 中文（普通话）（zh）。</p>}
    {model?.provider_kind==='minimax'&&<p className="p0-help">MiniMax 云端克隆需上传 10 秒至 5 分钟的录音，可能消耗服务商额度。</p>}
-   {model?.provider_kind==='factory'?<p className="p0-help">Factory 整节生成需要中文、3–30 秒录音和逐字一致的逐字稿；建议先试一段 3–5 秒的完整短句。</p>:model?.requires_transcript&&<p className="p0-help">请为参考声音补充与录音一致的逐字稿。</p>}
+   {model?.provider_kind!=='factory'&&model?.requires_transcript&&<p className="p0-help">请为参考声音补充与录音一致的逐字稿。</p>}
    {!s.recovery&&!voices.error&&<ReferenceVoicePicker model={model} items={voices.items} value={s.voice?.id??''} onChange={id=>s.select(true,model?.model_id,id)} disabled={locked||!model}/>}
   </>}
   {policy&&<p className="p0-help">{policy.notice} 后端是否采用请求参数尚未确认。</p>}

@@ -23,7 +23,7 @@
   </a>
 </p>
 
-**想把整本中文书做成有声书，首推 [语音工厂 TaleShelf Speech Factory](https://github.com/leoli-dev/tale-shelf-speech-factory)。** 它可以在自己的 NVIDIA 显卡上运行 Qwen3-TTS 和 CosyVoice 3，把一节正文连同时间轴和质检报告一起交回书架。[查看两端接入步骤 →](docs/factory.md)
+**想把整本中文书做成有声书，首推 [语音工厂 TaleShelf Speech Factory](https://github.com/leoli-dev/tale-shelf-speech-factory)。** 它可以在自己的 NVIDIA 显卡上运行 Qwen3-TTS、CosyVoice 3 或单独安装的 Breeze TTS 2，把整节音频、时间轴和质检报告一起交回书架。[查看两端接入步骤 →](docs/factory.md)
 
 ![阅览室主题的书库，顶部可以从上次读到的《灯塔来信》继续](docs/images/reading-room-library-desktop.webp)
 
@@ -44,7 +44,7 @@
 
 | 语音来源 | 声音和模型 | 适合的用法 |
 | --- | --- | --- |
-| **[语音工厂 · 推荐](https://github.com/leoli-dev/tale-shelf-speech-factory)** | Qwen3-TTS、CosyVoice 3，使用个人中文参考声音和逐字稿 | 在自己的显卡上整节生成。工厂负责断句、局部补录和质检，书架接收完整 MP3、分段时间轴和报告。 |
+| **[语音工厂 · 推荐](https://github.com/leoli-dev/tale-shelf-speech-factory)** | Qwen3-TTS、CosyVoice 3、[Breeze TTS 2](docs/factory.md#1-先在工厂端试读)，使用个人中文参考声音和逐字稿 | 在自己的显卡上整节生成。工厂负责断句、局部补录和质检，书架接收完整 MP3、分段时间轴和报告。 |
 | [VoiceStudio](docs/tts-providers.md#voicestudio) | 取决于已安装的引擎，可用预设或兼容的个人声音 | 已有局域网语音服务，想沿用现有模型和音色。 |
 | [MiniMax](docs/tts-providers.md#minimax) | 云端模型和预设，可注册符合要求的个人声音 | 希望使用云端音色或云端声音克隆。 |
 | [xAI Grok](docs/tts-providers.md#xai-grok) | `grok-tts` 和目录音色，通过预设调用 | 希望用服务商提供的多语言音色。 |

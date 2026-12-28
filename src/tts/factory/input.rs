@@ -14,14 +14,30 @@ pub enum Model {
     CosyVoice3,
     #[serde(rename = "qwen3-tts")]
     Qwen3Tts,
+    #[serde(rename = "breeze-tts-2")]
+    BreezeTts2,
+}
+
+impl Model {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::CosyVoice3 => "cosyvoice3",
+            Self::Qwen3Tts => "qwen3-tts",
+            Self::BreezeTts2 => "breeze-tts-2",
+        }
+    }
+
+    fn reading_limit(self) -> usize {
+        match self {
+            Self::CosyVoice3 => 88,
+            Self::Qwen3Tts | Self::BreezeTts2 => 90,
+        }
+    }
 }
 
 impl Serialize for Model {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(match self {
-            Self::CosyVoice3 => "cosyvoice3",
-            Self::Qwen3Tts => "qwen3-tts",
-        })
+        s.serialize_str(self.key())
     }
 }
 
@@ -277,17 +293,53 @@ fn text_diagnostic(issue: TextIssue, prefix: &'static str, field: &'static str) 
     }
 }
 
-pub(crate) fn valid_transcript(s: &str) -> bool {
-    transcript_error(s).is_none()
+// Breeze reserves square brackets and <[A-Za-z0-9_]+> in natural speech.
+// Track the opening position across reading substitutions, without copying
+// the section or treating phonetic annotations as spoken text.
+#[derive(Clone, Copy, Default)]
+enum BreezeMarker {
+    #[default]
+    Clear,
+    Open(usize),
+    Name(usize),
 }
 
-pub(crate) fn transcript_error(s: &str) -> Option<Diagnostic> {
-    if s.chars().count() > 2000 {
-        return Some(Diagnostic::new("reference_too_long", "reference_text"));
+impl BreezeMarker {
+    fn push(&mut self, index: usize, c: char) -> Option<usize> {
+        *self = match (*self, c) {
+            (_, '[' | ']') => return Some(index),
+            (_, '<') => Self::Open(index),
+            (Self::Open(start) | Self::Name(start), 'a'..='z' | 'A'..='Z' | '0'..='9' | '_') => {
+                Self::Name(start)
+            }
+            (Self::Name(start), '>') => return Some(start),
+            _ => Self::Clear,
+        };
+        None
     }
-    scan_text(s)
-        .err()
-        .map(|issue| text_diagnostic(issue, "reference", "reference_text"))
+}
+
+impl Model {
+    pub(crate) fn transcript_error(self, s: &str) -> Option<Diagnostic> {
+        if s.chars().count() > 2000 {
+            return Some(Diagnostic::new("reference_too_long", "reference_text"));
+        }
+        if let Err(issue) = scan_text(s) {
+            return Some(text_diagnostic(issue, "reference", "reference_text"));
+        }
+        if self == Self::BreezeTts2 {
+            let mut marker = BreezeMarker::default();
+            for (i, c) in s.chars().enumerate() {
+                if let Some(start) = marker.push(i, c) {
+                    return Some(
+                        Diagnostic::new("reference_reserved_marker", "reference_text")
+                            .range(start, i + 1),
+                    );
+                }
+            }
+        }
+        None
+    }
 }
 
 fn initial(s: &str) -> bool {
@@ -542,7 +594,7 @@ impl Section {
                 "config",
             )));
         }
-        if let Some(diagnostic) = transcript_error(&config.reference_text) {
+        if let Some(diagnostic) = config.model.transcript_error(&config.reference_text) {
             return Err(InputError::Invalid(diagnostic));
         }
         if text.len() > INPUT_LIMIT - bom(&text).len() {
@@ -817,10 +869,7 @@ fn chapter_ordinal(previous: Option<char>, rest: &str) -> Option<usize> {
 }
 
 fn valid_ranges(config: &Config, text: &str, chars: usize) -> Result<(), Diagnostic> {
-    let hard = match config.model {
-        Model::CosyVoice3 => 88,
-        Model::Qwen3Tts => 90,
-    };
+    let hard = config.model.reading_limit();
     let mut stops = BTreeMap::new();
     for (index, b) in config.breaks.iter().enumerate() {
         if !(1..=chars).contains(&b.end_char) {
@@ -858,9 +907,15 @@ fn valid_ranges(config: &Config, text: &str, chars: usize) -> Result<(), Diagnos
     let mut offset = 0usize;
     let mut prev = None;
     let mut speech = false;
+    let mut breeze = (config.model == Model::BreezeTts2).then(BreezeMarker::default);
     while i < chars {
         let rest = &text[offset..];
         let c = rest.chars().next().expect("index inside text");
+        if matches!(breeze, Some(BreezeMarker::Open(_) | BreezeMarker::Name(_)))
+            && stops.contains_key(&i)
+        {
+            breeze = Some(BreezeMarker::Clear);
+        }
         if let Some((index, r)) = readings.next_if(|(_, r)| r.start_char == i) {
             if let Some((_, break_index)) = stops.range(i + 1..r.end_char).next() {
                 return Err(Diagnostic::new("break_inside_reading", "breaks")
@@ -890,6 +945,13 @@ fn valid_ranges(config: &Config, text: &str, chars: usize) -> Result<(), Diagnos
             }
             if let Some(diagnostic) = r.diagnostic(hard, index, i, r.end_char) {
                 return Err(diagnostic);
+            }
+            if let Some(marker) = &mut breeze {
+                if r.spoken.chars().any(|ch| marker.push(i, ch).is_some()) {
+                    return Err(Diagnostic::new("reading_spoken_reserved", "readings")
+                        .reading(index)
+                        .range(i, r.end_char));
+                }
             }
             speech = true;
             prev = last;
@@ -942,6 +1004,11 @@ fn valid_ranges(config: &Config, text: &str, chars: usize) -> Result<(), Diagnos
             let mut last = None;
             let mut used = 0usize;
             for ch in rest.chars().take(token_chars) {
+                // A single Latin token can also contain punctuation or
+                // non-ASCII letters, neither of which can be part of a tag.
+                if let Some(marker) = &mut breeze {
+                    marker.push(i, ch);
+                }
                 last = Some(ch);
                 used += ch.len_utf8();
             }
@@ -950,6 +1017,11 @@ fn valid_ranges(config: &Config, text: &str, chars: usize) -> Result<(), Diagnos
             i = j;
             speech = true;
             continue;
+        }
+        if let Some(marker) = &mut breeze {
+            if let Some(start) = marker.push(i, c) {
+                return Err(Diagnostic::new("text_reserved_marker", "text").range(start, i + 1));
+            }
         }
         if symbols::bracket(c).is_some() {
             return Err(Diagnostic::new("text_reserved_marker", "text").range(i, i + 1));

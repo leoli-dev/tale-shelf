@@ -6,7 +6,7 @@
 
 ## 生成第一节
 
-1. `GET /tts/clone-models` 读取已启用来源中存在且 `clone_enabled=1` 的模型。返回在线状态、逐字稿要求、不兼容的参考声音编号、语言和选项结构，省略上游地址、凭据与私有录音内容。
+1. `GET /tts/clone-models` 读取已启用来源中存在且 `clone_enabled=1` 的模型。工厂条目的 `provider_kind` 为 `factory`，`model_key` 为 `qwen3-tts`、`cosyvoice3` 或 `breeze-tts-2`。请用所选条目的 `model_id` 提交生成请求。返回在线状态、逐字稿要求、不兼容的参考声音编号、语言和选项结构，省略上游地址、凭据与私有录音内容。
 2. `GET /reference-voices` 读取当前账号的参考声音和逐字稿。工厂要求 3–30 秒中文录音和非空逐字稿。其他账号的编号返回 404。
 3. `GET /sections/{id}` 读取刚看到的 `current_revision.id`。生成时为该次操作创建随机 `Idempotency-Key`，用 `POST /sections/{id}/generate` 提交。下面所有占位编号均须换成实际返回值。
 
@@ -38,7 +38,8 @@
 
 - `readings[].spoken` 可以包含汉字、英文或数字。`phonetic` 可以省略或为 `null`，表示不用注音覆盖。提供时必须是非空字符串。方括号拼音只替代 `spoken` 中的汉字，其他字符必须逐一匹配。
 - `breaks[].end_char` 使用相同的原文坐标，`pause_ms` 为 0–3,000 毫秒。停顿不能从中间切开一个连续词、指定读音或自动序数词，分别对应 `break_inside_word`、`break_inside_reading` 和 `break_inside_ordinal`。
-- 无法分割的单词或读音超过模型上限会得到 `reading_too_long`。CosyVoice 3 为 88 字符，Qwen3-TTS 为 90 字符。
+- 无法分割的单词或读音超过模型上限会得到 `reading_too_long`。CosyVoice 3 为 88 字符，Qwen3-TTS 和 Breeze TTS 2 为 90 字符。
+- Breeze TTS 2 按自然文本朗读，`phonetic` 用于质检。实际朗读内容（含 `spoken`）和参考音逐字稿不能包含半角方括号或匹配 `<[A-Za-z0-9_]+>` 的标记，例如 `[S1]`、`<ins_bos>`。合法的方括号拼音仍可写入 `phonetic`。
 
 ### 中英混排
 
@@ -76,6 +77,8 @@
 用 `POST /jobs/{id}/pause`、`/resume` 或 `/cancel` 控制自己的任务。暂停阻止新提交和发布。恢复已有就绪结果时继续入库，不会再提交一遍。尚未确认的最终提交保留 `unconfirmed=true` 和 `holds_slot=true`，后台继续查询，用户可以取消。
 
 ### 如何选重试方式
+
+若 `error_code` 为 `FACTORY_BREEZE_CONTEXT_TOO_LONG`（`failure_preview.code` 为 `breeze_context_too_long`），参考音、逐字稿与朗读片段合计超出模型上下文上限。请换用更短的录音和对应逐字稿，或拆分过长的读音，再提交新的生成请求。完全重试沿用原输入。
 
 | 状态 | 可以做什么 |
 | --- | --- |

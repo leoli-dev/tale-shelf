@@ -1511,6 +1511,18 @@ async fn factory_publication_crash_recovery_and_orphan_cleanup() {
 #[tokio::test]
 async fn export_contract_fixtures_factory_queue() {
     let mut t = Trial::new().await;
+    let (status, models) = t
+        .http
+        .call("GET", "/tts/clone-models", None, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let breeze = models["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["provider_kind"] == "factory" && m["model_key"] == "breeze-tts-2")
+        .unwrap();
+    t.model = breeze["model_id"].as_str().unwrap().to_owned();
     let section = t.f.section(synthetic::TEXT).await;
     let generate = format!("/sections/{section}/generate");
     let revision: String =
@@ -1527,7 +1539,9 @@ async fn export_contract_fixtures_factory_queue() {
         "readings":synthetic::readings(),
         "breaks":synthetic::breaks(),
     });
-    let mut wires = Vec::new();
+    let mut wires = vec![json!({
+        "path":"/tts/clone-models","method":"get","status":200,"request":null,"response":models
+    })];
     let (status, job) = t
         .http
         .call_key(
@@ -1542,6 +1556,10 @@ async fn export_contract_fixtures_factory_queue() {
     wires.push(json!({"path":"/sections/{id}/generate","method":"post","status":201,"request":request,"response":job}));
     let id = job["id"].as_str().unwrap().to_owned();
     let (call, handle) = t.run(&id, "POST").await;
+    assert_eq!(
+        call.upload.as_ref().unwrap()["spec"]["model"],
+        "breeze-tts-2"
+    );
     let queued = call.queued();
     call.reply(202, queued.clone());
     handle.await.unwrap();
@@ -2236,8 +2254,8 @@ async fn factory_publication_lease_expiry_is_evaluated_at_sql_execution() {
 }
 
 #[tokio::test]
-async fn factory_publication_works_for_both_models_and_backup_restore() {
-    for model_key in ["qwen3-tts", "cosyvoice3"] {
+async fn factory_publication_works_for_all_models_and_backup_restore() {
+    for model_key in ["qwen3-tts", "cosyvoice3", "breeze-tts-2"] {
         let mut t = Trial::new().await;
         t.model =
             sqlx::query_scalar("SELECT id FROM tts_models WHERE provider_id=? AND model_key=?")
@@ -2268,7 +2286,7 @@ async fn factory_publication_works_for_both_models_and_backup_restore() {
                 .await
                 .unwrap();
         assert_eq!(stored, (model_key.to_owned(), "factory".to_owned()));
-        if model_key == "cosyvoice3" {
+        if matches!(model_key, "cosyvoice3" | "breeze-tts-2") {
             let root = t.f._dir.path().join("backups");
             sqlx::query("INSERT INTO backups(id,status,created_at_ms) VALUES(?,'queued',?)")
                 .bind(uuid::Uuid::new_v4().to_string())

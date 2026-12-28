@@ -202,7 +202,7 @@ export function ReferenceVoices({api}:{api:Api}){
  return <div className={`voices-page ${empty?'voices-empty':''}`}>
   <header className="rv-header">
    <div><h1 className="sr">参考声音</h1>
-    <p className="rv-description">参考声音仅归当前账号私有，保存在听书架本地卷并随全站备份恢复。生成时选择「我的参考声音」，再选择管理员开放的模型和录音。用于 Speech Factory 整节生成时，需要中文、3–30 秒录音和逐字一致的逐字稿；建议先试一段 3–5 秒的完整短句并配准确逐字稿，长参考音可能增加耗时。</p></div>
+    <p className="rv-description">参考声音仅归当前账号私有，保存在听书架本地卷并随全站备份恢复。生成时选择「我的参考声音」，再选择管理员开放的模型和录音。Speech Factory 需要 3–30 秒的中文录音和与录音一致的逐字稿。建议先试一句完整的话，Breeze TTS 2 用 5–8 秒，Qwen 和 Cosy 用 3–5 秒。</p></div>
    <Button variant="primary" onClick={openUpload} aria-label="上传参考声音" title="上传参考声音"><Icon name="plus"/><span className="rv-upload-label">上传参考声音</span></Button>
   </header>
   <DemoNotice/>

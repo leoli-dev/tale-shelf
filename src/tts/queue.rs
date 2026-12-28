@@ -402,14 +402,13 @@ pub(crate) async fn require_reference_for_provider(
         .fetch_optional(&mut *c)
         .await
         .map_err(internal)?;
-        if !super::factory::provider::supported(model)
-            || !eligible.is_some_and(|row| {
-                row.get::<bool, _>("present")
-                    && row.get::<bool, _>("enabled")
-                    && row.get::<Option<bool>, _>("clone_enabled") == Some(true)
-                    && row.get::<bool, _>("has_secret")
-            })
-        {
+        let model = super::factory::provider::model(model).ok_or_else(cloning::unavailable)?;
+        if !eligible.is_some_and(|row| {
+            row.get::<bool, _>("present")
+                && row.get::<bool, _>("enabled")
+                && row.get::<Option<bool>, _>("clone_enabled") == Some(true)
+                && row.get::<bool, _>("has_secret")
+        }) {
             return Err(cloning::unavailable());
         }
         let row = sqlx::query(
@@ -427,7 +426,7 @@ pub(crate) async fn require_reference_for_provider(
         let duration: i64 = row.get("duration_ms");
         if language != "zh"
             || !(3000..=30000).contains(&duration)
-            || !super::factory::input::valid_transcript(transcript)
+            || model.transcript_error(transcript).is_some()
         {
             return Err(ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
