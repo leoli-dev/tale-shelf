@@ -2542,6 +2542,59 @@ fn diagnostic(config: Config, text: &str) -> input::Diagnostic {
 }
 
 #[test]
+fn breeze_checks_natural_speech_and_reference_without_rejecting_phonetic_hints() {
+    let breeze = || mixed_config(Model::BreezeTts2, None);
+    assert_eq!(json!(Model::BreezeTts2), "breeze-tts-2");
+    assert!(serde_json::from_str::<Model>(r#""breeze""#).is_err());
+    for token in ["[S1]", "[laugh]", "<ins_bos>", "<end_of_turn>", "<A_3>"] {
+        let text = format!("😀甲{token}乙");
+        let d = diagnostic(breeze(), &text);
+        assert_eq!((d.kind, d.start_char), ("text_reserved_marker", Some(2)));
+        let mut cfg = breeze();
+        cfg.reference_text = text.clone();
+        let d = diagnostic(cfg, "甲");
+        assert_eq!(
+            (d.kind, d.start_char),
+            ("reference_reserved_marker", Some(2))
+        );
+        for model in [Model::Qwen3Tts, Model::CosyVoice3] {
+            assert!(model.transcript_error(&text).is_none());
+        }
+    }
+    let reading = |spoken: &str| Reading {
+        start_char: 1,
+        end_char: 2,
+        spoken: spoken.into(),
+        phonetic: None,
+    };
+    let mut cfg = breeze();
+    cfg.readings.push(reading("字<ins_bos>"));
+    let d = diagnostic(cfg, "甲乙");
+    assert_eq!(
+        (d.kind, d.reading_index),
+        ("reading_spoken_reserved", Some(0))
+    );
+    let mut cfg = breeze();
+    cfg.readings.push(reading("ins_bos"));
+    let d = diagnostic(cfg, "<甲>");
+    assert_eq!((d.start_char, d.end_char), (Some(0), Some(3)));
+    let mut cfg = breeze();
+    cfg.readings.push(Reading {
+        end_char: 10,
+        phonetic: Some("[z][ì]".into()),
+        ..reading("字")
+    });
+    assert!(Section::new(cfg, "甲<ins_bos>乙".into()).is_ok());
+    assert!(Section::new(breeze(), "甲<中文>乙 <A-B> <café> < 2 >".into()).is_ok());
+    let mut cfg = breeze();
+    cfg.breaks.push(Break {
+        end_char: 2,
+        pause_ms: 100,
+    });
+    assert!(Section::new(cfg, "甲<bos>乙".into()).is_ok());
+}
+
+#[test]
 fn unannotated_mixed_text_keeps_original_and_counts_ascii_alnum() {
     let text = super::testdata::long_mixed();
     assert_eq!(text.chars().count(), super::testdata::LONG_CHARS);
@@ -2556,7 +2609,7 @@ fn unannotated_mixed_text_keeps_original_and_counts_ascii_alnum() {
             .collect::<String>(),
         "kid"
     );
-    for model in [Model::Qwen3Tts, Model::CosyVoice3] {
+    for model in [Model::Qwen3Tts, Model::CosyVoice3, Model::BreezeTts2] {
         let section = Section::new(mixed_config(model, None), text.clone()).unwrap();
         assert_eq!(section.text(), text);
         assert_eq!(section.source_chars(), 4731);
@@ -2623,7 +2676,7 @@ fn ascii_digits_words_and_ordinals_have_predictable_tokens() {
 }
 
 #[test]
-fn imported_symbols_are_safe_for_both_models_without_changing_offsets() {
+fn imported_symbols_are_safe_for_all_models_without_changing_offsets() {
     use super::symbols::for_import;
     for (original, expected, count) in [
         ("甲[乙]丙[]", "甲【乙】丙【】", 4),
@@ -2640,7 +2693,7 @@ fn imported_symbols_are_safe_for_both_models_without_changing_offsets() {
         assert_eq!(changed, count);
         assert_eq!(clean.chars().count(), original.chars().count());
         assert_eq!(for_import(&clean).1, 0);
-        for model in [Model::Qwen3Tts, Model::CosyVoice3] {
+        for model in [Model::Qwen3Tts, Model::CosyVoice3, Model::BreezeTts2] {
             assert!(Section::new_detailed(mixed_config(model, None), clean.to_string()).is_ok());
         }
     }
@@ -2929,6 +2982,7 @@ fn rejected_text_readings_and_pauses_return_safe_specific_diagnostics() {
     for (name, model, accepted, rejected) in [
         ("cosyvoice3", Model::CosyVoice3, 88, 89),
         ("qwen3-tts", Model::Qwen3Tts, 90, 91),
+        ("breeze-tts-2", Model::BreezeTts2, 90, 91),
     ] {
         for (length, ok) in [(accepted, true), (rejected, false)] {
             let mut cfg = mixed_config(model, None);

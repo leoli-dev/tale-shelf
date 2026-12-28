@@ -2,6 +2,7 @@ import type {components} from '../../api/schema';
 type Model=components['schemas']['CloneModel'];
 import {Tag} from '../../ui/Tag';
 import {AudioDownload} from '../../ui/AudioDownload';
+import {BREEZE_MODEL_KEY,hasBreezeMarker} from '../tts/factory';
 import {durationLabel,languageLabel,type ReferenceVoice} from './data';
 import {VoicePreviewButton} from './VoicePreviewButton';
 import './ReferenceVoicePicker.css';
@@ -12,6 +13,7 @@ export function blockedReason(voice:ReferenceVoice,model:Model){
   if(voice.language!=='zh')return 'Factory 需要中文（普通话）参考音';
   if(voice.duration_ms<3000||voice.duration_ms>30000)return 'Factory 需要 3–30 秒录音';
   if(/<\||\|>|[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(voice.transcript))return '逐字稿含不支持的字符，请修改';
+  if(model.model_key===BREEZE_MODEL_KEY&&hasBreezeMarker(voice.transcript))return '请移除逐字稿中的半角方括号或控制标记';
   if(model.incompatible_reference_ids.includes(voice.id))return '该模型不支持这段录音';
   return '';
  }
@@ -53,7 +55,10 @@ export function ReferenceVoicePicker({model,items,value,onChange,disabled=false,
  return <section className="rv-picker" aria-label="参考声音">
   <div className="rv-picker-head"><span id="rv-picker-label">参考声音</span><a href="/voices">管理参考声音</a></div>
   {model?.studio_policy?.language!=='metadata'&&source?.language==='yue'&&<p className="rv-picker-status" role="status">参考录音保留粤语，口音取决于录音。生成语言为 中文（普通话）（zh）。</p>}
-  {model?.provider_kind==='factory'&&<p className="rv-picker-hint">Factory 整节生成需要中文、3–30 秒的录音和逐字一致的逐字稿。建议先试一段 3–5 秒的完整短句并配准确逐字稿；长参考音可能增加耗时，TaleShelf 不会自动截取样音。</p>}
+  {model?.provider_kind==='factory'&&<p className="rv-picker-hint">
+   请选择 3–30 秒的普通话录音，附准确逐字稿。建议先试 {model.model_key===BREEZE_MODEL_KEY?'5–8':'3–5'} 秒的完整短句。书架不会自动截取样音。
+   {model.model_key===BREEZE_MODEL_KEY&&'Breeze 按自然文本朗读，注音提示用于质检。朗读内容和逐字稿请勿使用半角方括号或控制标记。'}
+  </p>}
   <div className="rv-picker-options" role="radiogroup" aria-labelledby="rv-picker-label">
    {items.map(voice=>{
     const reason=model?blockedReason(voice,model):'';

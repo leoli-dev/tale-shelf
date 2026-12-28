@@ -729,6 +729,10 @@ async fn record(c: &mut SqliteConnection, id: &str, task: &Task) -> Result<()> {
             factory::task::FailureCode::AudioUnavailable => {
                 ("FACTORY_AUDIO", "部分内容没有可用的录音。")
             }
+            factory::task::FailureCode::BreezeContextTooLong => (
+                "FACTORY_BREEZE_CONTEXT_TOO_LONG",
+                "Breeze TTS 2 上下文超限。请换用更短的参考音和对应逐字稿，或拆分过长的读音后重新生成。",
+            ),
             _ => UNAVAILABLE,
         };
         fail(c, id, phase, error).await

@@ -185,7 +185,7 @@ function FactoryRulesBody({
       ...(phoneticValue ? {phonetic: phoneticValue} : {}),
     };
     const next = sortReadings([...readings, nextReading]);
-    const invalid = factoryRuleValidation(next, breaks, text, revisionId, charCount, modelKey);
+    const invalid = factoryRuleValidation(next, breaks, text, revisionId, charCount, modelKey, 'draft');
     if (invalid) {
       setError(invalid);
       return;
@@ -217,7 +217,7 @@ function FactoryRulesBody({
       return;
     }
     const next = sortBreaks([...breaks, {end_char: end, pause_ms: Number(pauseMs)}]);
-    const invalid = factoryRuleValidation(readings, next, text, revisionId, charCount, modelKey);
+    const invalid = factoryRuleValidation(readings, next, text, revisionId, charCount, modelKey, 'draft');
     if (invalid) {
       setError(invalid);
       return;

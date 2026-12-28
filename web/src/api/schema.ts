@@ -1,5 +1,5 @@
 /**
- * 源文件 SHA-256： 21833fc0c9bca5b766d263680f6091dbc01f0d718fc9d910640a4827f10b4067
+ * 源文件 SHA-256： da006963cb1c8a31a743a2d84dd99c5135ed66f0ddb73d55a921387c181f178f
  * 生成命令 npm run api:generate
  * 校验命令 npm run api:check
  */
@@ -3292,6 +3292,7 @@ export interface components {
             percent?: number;
             /** @description 脱敏的语音工厂失败摘要。最多八个已排序的问题范围，无任意文本或密钥。 */
             failure_preview?: {
+                /** @description breeze_context_too_long 表示 Breeze TTS 2 上下文超限。请缩短参考音和对应逐字稿，或拆分过长的读音后重新生成。 */
                 code: string;
                 quality: {
                     total_chars: number;
@@ -3845,6 +3846,7 @@ export interface components {
             studio_policy?: components["schemas"]["StudioPolicy"];
             requires_transcript: boolean;
             incompatible_reference_ids: string[];
+            /** @description 语音工厂的模型键为 qwen3-tts、cosyvoice3 或 breeze-tts-2。生成时使用同一条目返回的 model_id。 */
             model_key: string;
             languages: string[];
             /** @description 当前模型已解析的管理员默认值，例如语速和可选的 max_failed_char_percent。省略的键继承来源设置。 */
@@ -12422,7 +12424,7 @@ export interface operations {
                     };
                     /** @description 调用方实际看到的本节正文版本 ID。提供后必须等于当前版本，否则返回 412 VERSION_MISMATCH 且不写入；与幂等摘要绑定。Factory 提供 readings 或 breaks 字段时必须提供。 */
                     revision_id?: string;
-                    /** @description 整节 Factory 来源的可选读音；坐标使用冻结正文版本的 Unicode 码点，0 起算、右开区间。普通非汉字字母和数字可直接按原文朗读，无需读音；spoken 可为汉字、英文或数字，phonetic 的方括号拼音只替换其中的汉字，其余字符须与 spoken 一致。 */
+                    /** @description 整节 Factory 来源的可选读音。坐标使用冻结正文版本的 Unicode 码点，0 起算、右开区间。普通非汉字字母和数字可直接按原文朗读。spoken 可为汉字、英文或数字，phonetic 的方括号拼音只替换其中的汉字，其余字符须与 spoken 一致。单条上限为 CosyVoice3 88 字、Qwen3-TTS 和 Breeze TTS 2 90 字。Breeze 按自然文本朗读，phonetic 用于质检。朗读内容与逐字稿不能包含半角方括号或 <ins_bos> 等控制标记。 */
                     readings?: {
                         start_char: number;
                         end_char: number;

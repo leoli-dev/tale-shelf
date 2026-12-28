@@ -98,6 +98,7 @@ pub(crate) async fn view(
     }
     let factory = m.get::<&str, _>("provider_kind") == "factory";
     if factory {
+        let model = super::super::factory::provider::model(key).ok_or_else(unavailable)?;
         let rows = sqlx::query(
             "SELECT id,language,transcript,duration_ms FROM reference_voices
              WHERE owner_id=? ORDER BY id",
@@ -112,7 +113,7 @@ pub(crate) async fn view(
             let duration: i64 = r.get("duration_ms");
             if language != "zh"
                 || !(3000..=30000).contains(&duration)
-                || !super::super::factory::input::valid_transcript(transcript)
+                || model.transcript_error(transcript).is_some()
             {
                 incompatible.push(r.get("id"));
             }

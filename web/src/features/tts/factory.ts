@@ -8,6 +8,7 @@ export type FactoryRendition = components['schemas']['AudioRendition'];
 export type FactoryOptions = {speed?: number; max_failed_char_percent?: number};
 export type FactoryReading = {start_char: number; end_char: number; spoken: string; phonetic?: string | null};
 export type FactoryBreak = {end_char: number; pause_ms: number};
+export const BREEZE_MODEL_KEY = 'breeze-tts-2';
 
 type JobLike = {
   status?: string;
@@ -128,6 +129,7 @@ export function factoryFailureSummary(preview: FactoryJob['failure_preview']): s
     storage_low: '来源存储空间不足',
     engine_error: '来源引擎出错',
     engine_changed: '来源引擎已变化',
+    breeze_context_too_long: '参考音、逐字稿和朗读片段的总长度超过 Breeze TTS 2 的上下文上限',
     processing_error: '来源处理失败',
     other: '生成失败',
   };
@@ -387,6 +389,10 @@ export function factoryReadingLimit(modelKey?: string): number {
   return modelKey === 'cosyvoice3' ? 88 : 90;
 }
 
+export function hasBreezeMarker(text: string): boolean {
+  return /[\[\]]|<[A-Za-z0-9_]+>/.test(text);
+}
+
 const HAN_CHAR = /^[\u3400-\u9fff]$/u;
 const ALNUM_CHAR = /^[\p{L}\p{N}]$/u;
 const DIGIT_CHAR = /^\p{Nd}$/u;
@@ -455,11 +461,12 @@ function validSpelling(spoken: string, phonetic: string): boolean {
   return pi === prompt.length;
 }
 
-export function factoryRuleValidation(readings: readonly FactoryReading[], breaks: readonly FactoryBreak[], text: string, revisionId: string, charCount: number, modelKey?: string): string {
+export function factoryRuleValidation(readings: readonly FactoryReading[], breaks: readonly FactoryBreak[], text: string, revisionId: string, charCount: number, modelKey?: string, stage: 'draft' | 'submit' = 'submit'): string {
   if (!revisionId || text.length === 0) return '原文尚未读取，请稍后重试。';
   const chars = Array.from(text);
   if (chars.length !== charCount) return '原文版本字数不一致，请刷新原文后重试。';
   const limit = factoryReadingLimit(modelKey);
+  const breeze = modelKey === BREEZE_MODEL_KEY;
   const seenBreak = new Set<number>();
   for (const b of breaks) {
     if (!Number.isSafeInteger(b.end_char) || b.end_char < 1 || b.end_char > charCount) return '停顿必须位于原文文字之间。';
@@ -480,6 +487,7 @@ export function factoryRuleValidation(readings: readonly FactoryReading[], break
     }
     if (!r.spoken || !r.spoken.trim()) return '请填写希望听到的读法。';
     if (/[\[\]\r\n]/.test(r.spoken)) return '希望读法不能包含方括号或换行。';
+    if (breeze && hasBreezeMarker(r.spoken)) return 'Breeze TTS 2 的希望读法不能包含控制标记，请改用自然朗读的文字。';
     if (!Array.from(r.spoken).some(isAlnum)) return '希望读法需包含可朗读的字母、数字或汉字。';
     if (Array.from(r.spoken).length > limit) return `单条读音不能超过 ${limit} 个字。`;
     if (r.phonetic != null) {
@@ -530,5 +538,15 @@ export function factoryRuleValidation(readings: readonly FactoryReading[], break
     i++;
   }
   if (!speech) return '本节正文没有可朗读的字母、数字或汉字，请补充正文或为符号设置读音后重试。';
+  // 允许逐条替换原文中多个标记。生成面板始终按完整读法检查能否提交。
+  if (stage === 'submit' && breeze && (/[<\[\]]/.test(text) || readings.some(r => r.spoken.includes('<')))) {
+    // 保持原文下标，按实际读法和停顿检查标记。注音提示不参与朗读文本拼接。
+    for (const r of readings) {
+      chars.fill('', r.start_char, r.end_char);
+      chars[r.start_char] = r.spoken;
+    }
+    for (const b of breaks) chars[b.end_char - 1] += '\n';
+    if (hasBreezeMarker(chars.join(''))) return 'Breeze TTS 2 不支持朗读半角方括号或 <ins_bos> 等控制标记，请修改正文或为相应位置指定读音。';
+  }
   return '';
 }

@@ -219,11 +219,11 @@ pub(crate) async fn prepare_factory(
         || !model.get::<bool, _>("enabled")
         || !model.get::<bool, _>("present")
         || model.get::<Option<bool>, _>("clone_enabled") != Some(true)
-        || !crate::tts::factory::provider::supported(model_key)
         || model.get::<Option<Vec<u8>>, _>("secret_envelope").is_none()
     {
         return Err(cloning::unavailable());
     }
+    let factory_model = provider::model(model_key).ok_or_else(cloning::unavailable)?;
     let reference = sqlx::query(
         "SELECT version,language,file_sha256,transcript,duration_ms
          FROM reference_voices WHERE id=? AND owner_id=?",
@@ -239,7 +239,7 @@ pub(crate) async fn prepare_factory(
     if language != "zh" || !(3000..=30000).contains(&duration) {
         return Err(reference_ineligible());
     }
-    if let Some(diagnostic) = crate::tts::factory::input::transcript_error(&transcript) {
+    if let Some(diagnostic) = factory_model.transcript_error(&transcript) {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "REFERENCE_VOICE_INELIGIBLE",

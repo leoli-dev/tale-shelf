@@ -48,6 +48,7 @@ const factoryModel=extra=>({
   model_display_name:'Qwen3-TTS',online:true,requires_transcript:true,incompatible_reference_ids:[],
   languages:['zh'],option_schema:optionSchema,default_options:{speed:1.0},...extra,
 });
+const breezeModel=()=>factoryModel({model_id:'m-breeze',model_key:'breeze-tts-2',model_display_name:'Breeze TTS 2'});
 const refVoice=extra=>({
   id:voiceId,name:'我的声音',language:'zh',duration_ms:5000,byte_size:1000,transcript:'甲乙丙丁',
   has_transcript:true,minimax_eligible:false,default_book_count:0,version:3,
@@ -70,6 +71,21 @@ test('Factory options load model defaults, preserve explicit 0 and omit an empty
  withLogin.username='example';
  withLogin.password='invalid';
  assert.equal(factoryOrigin(withLogin.href),null);
+});
+
+test('Breeze checks natural speech after reading substitutions and allows phonetic targets',()=>{
+ const check=(text,readings=[],breaks=[],model='breeze-tts-2')=>factoryRuleValidation(readings,breaks,text,'r1',Array.from(text).length,model);
+ assert.equal(factoryReadingLimit('breeze-tts-2'),90);
+ assert.equal(check('a'.repeat(90)),'');
+ assert.match(check('a'.repeat(91)),/上限 90/);
+ assert.equal(check('甲<ins_bos>乙',[{start_char:1,end_char:10,spoken:'字',phonetic:'[z][ì]'}]),'');
+ assert.match(check('甲<ins_bos>乙'),/Breeze TTS 2.*控制标记/);
+ assert.match(check('甲',[{start_char:0,end_char:1,spoken:'甲<ins_bos>'}]),/希望读法.*控制标记/);
+ assert.match(check('<甲>',[{start_char:1,end_char:2,spoken:'ins_bos'}]),/控制标记/);
+ assert.equal(check('甲<bos>乙',[],[{end_char:2,pause_ms:100}]),'');
+ assert.equal(check('甲<中文>乙 <A-B> <café> < 2 >'),'');
+ assert.equal(check('甲<ins_bos>乙',[],[],'qwen3-tts'),'');
+ assert.match(factoryFailureSummary({code:'breeze_context_too_long',quality:null,issue_count:0,issues:[]}),/Breeze TTS 2.*上下文/);
 });
 
 test('Factory option summary shows the inherited model default and CosyVoice reading limits',()=>{
@@ -231,6 +247,12 @@ test('Factory voice picker and hints explain missing transcript and constraints 
  assert.match(long,/Factory 需要 3–30 秒录音/);
  const badChars=render([refVoice({transcript:'甲<|乙'})],voiceId);
  assert.match(badChars,/逐字稿含不支持的字符/);
+ for(const transcript of ['[S1]甲乙','甲<ins_bos>乙']){
+  const breeze=render([refVoice({transcript})],voiceId,breezeModel());
+  assert.match(breeze,/请移除逐字稿中的半角方括号或控制标记/);
+  assert.match(breeze,/aria-disabled="true"/);
+  assert.doesNotMatch(render([refVoice({transcript})],voiceId),/请移除逐字稿/);
+ }
 });
 
 test('Factory rendition shows playable warning summary and hides legacy checks',()=>{
@@ -377,6 +399,40 @@ test('Factory single sheet submits options with revision, explicit zero and no p
  assert.equal(calls.some(c=>c.method==='PUT'),false);
  assert.equal(calls.some(c=>c.path==='/jobs/quality-policy'),false);
  assert.equal(calls.some(c=>c.path==='/speech-workflow'),false);
+});
+
+test('Breeze selection submits its catalog ID and shows the short-reference recommendation',async t=>{
+ const {tree,calls}=await factoryGenerateSheet({model:breezeModel()});
+ t.after(async()=>{await act(async()=>tree.unmount());});
+ const text=textOf(tree.toJSON());
+ assert.match(text,/Breeze TTS 2/);
+ assert.match(text,/5–8 秒/);
+ assert.match(text,/注音提示用于质检/);
+ assert.doesNotMatch(text,/3–5 秒/);
+ await submitGenerate(tree);
+ const body=JSON.parse(calls.find(c=>c.path.endsWith('/generate')).body);
+ assert.deepEqual(body,{model_id:'m-breeze',reference_voice_id:voiceId,options:{speed:1},revision_id:'rev1'});
+});
+
+test('Breeze allows replacing multiple reserved markers one by one before submitting',async t=>{
+ const {tree,calls}=await factoryGenerateSheet({model:breezeModel(),text:'甲<a>乙<b>'});
+ t.after(async()=>{await act(async()=>tree.unmount());});
+ const submit=()=>buttonByText(tree.root,'加入生成队列');
+ const rules=tree.root.find(n=>n.type==='details'&&String(n.props.className??'').includes('factory-rules'));
+ await act(async()=>rules.props.onToggle({currentTarget:{open:true}}));await settle();
+ const readings=[{start_char:1,end_char:4,spoken:'一'},{start_char:5,end_char:8,spoken:'二'}];
+ for(const {start_char,end_char,spoken} of readings){
+  assert.ok(submit().props.disabled);
+  assert.match(textOf(tree.toJSON()),/Breeze TTS 2 不支持朗读/);
+  const source=tree.root.find(n=>n.props?.id==='factory-rules-source');
+  await act(async()=>source.props.onSelect({currentTarget:{selectionStart:start_char,selectionEnd:end_char}}));
+  const input=tree.root.find(n=>n.props?.id==='factory-reading-spoken');
+  await act(async()=>input.props.onChange({target:{value:spoken}}));
+  await act(async()=>buttonByText(tree.root,'添加读音').props.onClick());await settle();
+ }
+ assert.equal(submit().props.disabled,false);
+ await submitGenerate(tree);
+ assert.deepEqual(JSON.parse(calls.find(c=>c.path.endsWith('/generate')).body).readings,readings);
 });
 
 test('Factory single sheet omits an empty percentage and honors the admin speed default',async t=>{
@@ -647,7 +703,7 @@ test('Add provider sheet configures Factory address, CA policy and secret withou
   {kind:'minimax',display_name:'MiniMax',default_base_url:'https://api.minimax.io',needs_secret:true,allow_http:false,default_max_concurrency:4,default_chunk_chars:3000,max_chunk_chars:9000,default_timeout_s:300,settings_schema:{fields:[]}},
   {kind:'factory',display_name:'Speech Factory',default_base_url:'',needs_secret:true,allow_http:false,default_max_concurrency:1,default_chunk_chars:100,max_chunk_chars:100,default_timeout_s:300,settings_schema:{fields:[{key:'use_custom_ca',label:'使用专属根证书',type:'boolean',default:false}]}},
  ];
- const created={id:'fac-new',kind:'factory',kind_display_name:'Speech Factory',label:'我的 Factory',base_url:'https://factory.example.com',has_secret:true,settings:{use_custom_ca:true},max_concurrency:1,chunk_chars:100,request_timeout_s:300,enabled:true,health_status:'ok',health_message:'连接和鉴权正常，未检查模型安装情况',health_checked_at_ms:1,catalog_refreshed_at_ms:1,catalog_error:null,model_count:2,enabled_model_count:0,version:1};
+ const created={id:'fac-new',kind:'factory',kind_display_name:'Speech Factory',label:'我的 Factory',base_url:'https://factory.example.com',has_secret:true,settings:{use_custom_ca:true},max_concurrency:1,chunk_chars:100,request_timeout_s:300,enabled:true,health_status:'ok',health_message:'连接和鉴权正常，未检查模型安装情况',health_checked_at_ms:1,catalog_refreshed_at_ms:1,catalog_error:null,model_count:3,enabled_model_count:0,version:1};
  const api={async request(path,options={}){
   calls.push({path,method:options.method??'GET',body:options.body});
   if(path==='/admin/tts/kinds')return kinds;
@@ -689,9 +745,9 @@ test('Add provider sheet configures Factory address, CA policy and secret withou
 });
 
 function factoryProviderFixture(providerExtra={},modelOverrides={}){
- let provider={id:'fac',kind:'factory',kind_display_name:'Speech Factory',label:'Speech Factory',base_url:'https://factory.example.com',has_secret:true,settings:{use_custom_ca:false},max_concurrency:1,chunk_chars:100,request_timeout_s:300,enabled:true,health_status:'ok',health_message:'连接和鉴权正常，未检查模型安装情况',health_checked_at_ms:1,catalog_refreshed_at_ms:1,catalog_error:null,model_count:2,enabled_model_count:0,version:1,...providerExtra};
- const model=(id,key,name)=>({id,provider_id:'fac',model_key:key,display_name:name,enabled:false,present:true,sort_order:key==='qwen3-tts'?0:1,default_voice_key:null,capabilities:{max_input_chars:16777216,count_rule:'chars',timestamps:'sentence',languages:['zh']},option_schema:optionSchema,default_options:{speed:1},model_demo:null,clone_enabled:false,clone_supported:true,...(modelOverrides[id]??{})});
- let models=[model('m-qwen','qwen3-tts','Qwen3-TTS'),model('m-cosy','cosyvoice3','CosyVoice3')];
+ let provider={id:'fac',kind:'factory',kind_display_name:'Speech Factory',label:'Speech Factory',base_url:'https://factory.example.com',has_secret:true,settings:{use_custom_ca:false},max_concurrency:1,chunk_chars:100,request_timeout_s:300,enabled:true,health_status:'ok',health_message:'连接和鉴权正常，未检查模型安装情况',health_checked_at_ms:1,catalog_refreshed_at_ms:1,catalog_error:null,model_count:3,enabled_model_count:0,version:1,...providerExtra};
+ const model=(id,key,name)=>({id,provider_id:'fac',model_key:key,display_name:name,enabled:false,present:true,sort_order:['qwen3-tts','cosyvoice3','breeze-tts-2'].indexOf(key),default_voice_key:null,capabilities:{max_input_chars:16777216,count_rule:'chars',timestamps:'sentence',languages:['zh']},option_schema:optionSchema,default_options:{speed:1},model_demo:null,clone_enabled:false,clone_supported:true,...(modelOverrides[id]??{})});
+ let models=[model('m-qwen','qwen3-tts','Qwen3-TTS'),model('m-cosy','cosyvoice3','CosyVoice3'),model('m-breeze','breeze-tts-2','Breeze TTS 2')];
  const calls=[];
  const kind={kind:'factory',display_name:'Speech Factory',default_base_url:'',needs_secret:true,allow_http:false,default_max_concurrency:1,default_chunk_chars:100,max_chunk_chars:100,default_timeout_s:300,settings_schema:{fields:[{key:'use_custom_ca',label:'使用专属根证书',type:'boolean',default:false}]}};
  const api={async request(path,options={}){
@@ -731,6 +787,9 @@ test('Provider detail prevents no-op edits and confirms destructive Factory conn
  assert.match(text,/https:\/\/factory\.example\.com/);
  assert.match(text,/使用系统信任证书/);
  assert.match(text,/模型与个人声音权限/);
+ assert.match(text,/Breeze TTS 2/);
+ assert.match(text,/单独安装并试读 Breeze/);
+ assert.doesNotMatch(text,/两款/);
  assert.match(text,/允许用户用私有参考声音调用这款模型/);
  assert.doesNotMatch(text,/每块|检查尖音和音色变化|跟随公开预设/);
  assert.doesNotMatch(text,/synthetic-secret/);
@@ -844,6 +903,16 @@ test('Provider detail confirms Factory model changes and uses clone permission a
  assert.deepEqual(modelPatch.pathParams,{id:'m-cosy'});
  assert.deepEqual(JSON.parse(modelPatch.body),{default_options:{speed:1,max_failed_char_percent:0}});
  assert.equal(JSON.parse(modelPatch.body).clone_enabled,undefined);
+ const breezeCheck=card('Breeze TTS 2').find(n=>n.type==='input'&&n.props.type==='checkbox');
+ assert.equal(breezeCheck.props.checked,false);
+ await act(async()=>breezeCheck.props.onChange({target:{checked:true}}));
+ await act(async()=>saveButton('Breeze TTS 2').props.onClick());await settle();
+ const breezeDialog=openSheet(tree.root,'保存 Breeze TTS 2 的设置');
+ assert.match(textOf(breezeDialog),/所有用户和模型/);
+ await act(async()=>buttonByText(breezeDialog,'保存并继续').props.onClick());await settle();
+ modelPatch=f.calls.filter(c=>c.method==='PATCH'&&c.path==='/admin/tts/models/{id}').at(-1);
+ assert.deepEqual(modelPatch.pathParams,{id:'m-breeze'});
+ assert.deepEqual(JSON.parse(modelPatch.body),{clone_enabled:true});
  await act(async()=>tree.unmount());
 });
 

@@ -1,6 +1,6 @@
 //! 语音工厂共用来源存储和显式的个人模型授权机制。它按整节处理，
 //! 不通过 `TtsAdapter` 分块合成或注册声音。
-use super::{input, Client, Error};
+use super::{input, Client, Error, Model};
 use crate::{
     files::Files,
     http::ApiError,
@@ -15,7 +15,11 @@ use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection};
 use std::sync::LazyLock;
 
-const MODELS: [(&str, &str); 2] = [("qwen3-tts", "Qwen3-TTS"), ("cosyvoice3", "CosyVoice3")];
+const MODELS: [(Model, &str); 3] = [
+    (Model::Qwen3Tts, "Qwen3-TTS"),
+    (Model::CosyVoice3, "CosyVoice3"),
+    (Model::BreezeTts2, "Breeze TTS 2"),
+];
 const CA_PATH: &str = "/run/secrets/taleshelf_factory_ca.pem";
 
 pub static INFO: LazyLock<KindInfo> = LazyLock::new(|| KindInfo {
@@ -49,8 +53,15 @@ pub fn options() -> schema::OptionSchema {
     .unwrap()
 }
 
+pub(crate) fn model(key: &str) -> Option<Model> {
+    MODELS
+        .into_iter()
+        .map(|(model, _)| model)
+        .find(|m| m.key() == key)
+}
+
 pub fn supported(key: &str) -> bool {
-    MODELS.iter().any(|(k, _)| *k == key)
+    model(key).is_some()
 }
 
 pub fn catalog() -> Catalog {
@@ -60,8 +71,8 @@ pub fn catalog() -> Catalog {
         voices: vec![],
         models: MODELS
             .into_iter()
-            .map(|(key, name)| ModelSpec {
-                model_key: key.into(),
+            .map(|(model, name)| ModelSpec {
+                model_key: model.key().into(),
                 display_name: name.into(),
                 capabilities: Capabilities {
                     max_input_chars: input::INPUT_LIMIT as u32,
@@ -278,7 +289,8 @@ pub(crate) async fn inspect(
     if expected.is_some_and(|e| e != &binding) {
         return Err(invalid());
     }
-    if let Some(diagnostic) = input::transcript_error(&transcript) {
+    let model = model(&binding.model_key).ok_or_else(invalid)?;
+    if let Some(diagnostic) = model.transcript_error(&transcript) {
         return Err(ApiError::new(
             axum::http::StatusCode::UNPROCESSABLE_ENTITY,
             "REFERENCE_VOICE_INELIGIBLE",
@@ -287,7 +299,6 @@ pub(crate) async fn inspect(
         )
         .with_diagnostic(diagnostic.json(None, None)));
     }
-    let model = serde_json::from_value(json!(binding.model_key)).map_err(|_| invalid())?;
     let defaults: Value =
         serde_json::from_str(row.get("default_options_json")).map_err(internal)?;
     let values = schema::validate(&options(), &defaults).map_err(|_| invalid())?;

@@ -191,6 +191,7 @@ pub enum FailureCode {
     StorageLow,
     EngineError,
     EngineChanged,
+    BreezeContextTooLong,
     ProcessingError,
     #[serde(other)]
     Other,
@@ -204,6 +205,7 @@ impl FailureCode {
             Self::StorageLow => "storage_low",
             Self::EngineError => "engine_error",
             Self::EngineChanged => "engine_changed",
+            Self::BreezeContextTooLong => "breeze_context_too_long",
             Self::ProcessingError => "processing_error",
             Self::Other => "other",
         }

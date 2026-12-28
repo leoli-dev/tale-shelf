@@ -4,7 +4,7 @@ import {Button} from '../../ui/Button';
 import {Banner} from '../../ui/Banner';
 import {ConfirmDialog} from '../../ui/ConfirmDialog';
 import {FactoryOptionsEditor} from '../../features/tts/FactoryOptionsEditor';
-import {factoryOptionDraft,factoryOptionEquals,factoryParameters} from '../../features/tts/factory';
+import {BREEZE_MODEL_KEY,factoryOptionDraft,factoryOptionEquals,factoryParameters} from '../../features/tts/factory';
 import './FactoryModels.css';
 
 function FactoryModelCard({api,model,sourceEnabled,onChanged,onNotice}:{api:Api;model:Model;sourceEnabled:boolean;onChanged:()=>Promise<void>|void;onNotice:(message:string)=>void}){
@@ -48,14 +48,14 @@ function FactoryModelCard({api,model,sourceEnabled,onChanged,onNotice}:{api:Api;
   </header>
   <fieldset disabled={busy||!model.present} className="factory-model-fields">
    <label className="p0-check"><input type="checkbox" checked={cloneEnabled} disabled={!model.present||!model.clone_supported} onChange={e=>{setCloneEnabled(e.target.checked);setError('');setNotice('');}}/><span>允许用户用私有参考声音调用这款模型</span></label>
-   <p className="p0-help">个人参考声音授权以这个开关为准；关闭或停用整个来源后，用户都不能选择这款模型。Factory 不能保存为书籍默认，也不能作为公开预设或试听音色。用户需使用中文、3–30 秒录音和逐字稿。</p>
+   {model.model_key===BREEZE_MODEL_KEY&&<p className="p0-help">请先核对模型和合成音频的使用许可，再用工厂的 breeze 配置单独安装并试读 Breeze。默认的 both 配置不包含它。</p>}
    <FactoryOptionsEditor schema={model.option_schema} value={draft} onChange={value=>{setDraft(value);setError('');setNotice('');}} errors={parsed.errors} disabled={busy||!model.present}/>
    {error&&<Banner kind="warn">{error}</Banner>}
    {notice&&<p className="p0-help" role="status">{notice}</p>}
    <div className="provider-actions"><Button variant="primary" disabled={busy||!optionsValid||!model.present||!dirty} title={!optionsValid?'请先修正模型参数':!dirty?'没有修改':undefined} onClick={requestSave}>{busy?'正在保存…':'保存模型设置'}</Button></div>
   </fieldset>
   <ConfirmDialog open={confirm} onClose={()=>setConfirm(false)} onConfirm={()=>void save()} busy={busy} title={`保存 ${model.display_name} 的设置？`} subtitle={model.display_name} label="保存并继续">
-   <p>保存模型配置会更新来源版本：该来源下所有用户、两款模型的未完成、可重试以及已生成待入库的任务会被取消，并安排清理来源副本；已入库音频不受影响。</p>
+   <p>保存模型配置会更新来源版本，影响该来源下的所有用户和模型。未完成、可重试以及已生成待入库的任务会被取消，并安排清理来源副本。已入库音频不受影响。</p>
   </ConfirmDialog>
  </section>;
 }
@@ -63,7 +63,7 @@ function FactoryModelCard({api,model,sourceEnabled,onChanged,onNotice}:{api:Api;
 export function FactoryModels({api,models,onChanged,sourceEnabled=true}:{api:Api;models:Model[];onChanged:()=>Promise<void>|void;sourceEnabled?:boolean}){
  const [notice,setNotice]=useState('');
  return <section id="factory-models" className="p0-card factory-models" aria-label="Speech Factory 模型">
-  <div className="provider-card-heading"><div><h2>模型与个人声音权限</h2><p>管理两款静态模型的个人参考声音权限和默认参数。用户能否选择以「允许用户用私有参考声音调用这款模型」和来源是否启用为准；停用来源会让所有模型都不可选。目录为内置静态模型；这里不探测模型是否已安装，实际安装情况请在 Factory 端确认。</p></div></div>
+  <div className="provider-card-heading"><div><h2>模型与个人声音权限</h2><p>目录为内置静态模型，请在工厂端确认安装情况。启用来源后，用户只能选择已开放权限的模型，使用 3–30 秒的中文录音和逐字稿生成整节音频。工厂模型不支持书籍默认声音、公开预设或试听音色。</p></div></div>
   {notice&&<p className="p0-help" role="status">{notice}</p>}
   {models.length===0?<p role="status">正在读取模型设置…</p>:<div className="factory-model-list">{models.map(m=><FactoryModelCard key={`${m.id}:${String(m.clone_enabled)}:${m.present}:${JSON.stringify(m.default_options)}`} api={api} model={m} sourceEnabled={sourceEnabled} onChanged={onChanged} onNotice={setNotice}/>)}</div>}
  </section>;

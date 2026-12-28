@@ -110,11 +110,14 @@ async fn factory_admin_lifecycle_and_user_isolation() {
         .await
         .1;
     let items = models["items"].as_array().unwrap();
-    assert_eq!(items.len(), 2);
+    assert_eq!(items.len(), 3);
     assert_eq!(items[0]["model_key"], "qwen3-tts");
     assert_eq!(items[1]["model_key"], "cosyvoice3");
+    assert_eq!(items[2]["model_key"], "breeze-tts-2");
+    assert_eq!(items[2]["display_name"], "Breeze TTS 2");
     for m in items {
         assert_eq!(m["clone_supported"], true);
+        assert_ne!(m["clone_enabled"], true);
         assert_eq!(m["capabilities"]["languages"], json!(["zh"]));
         assert_eq!(m["default_options"], json!({"speed":1.0}));
         assert!(m["model_demo"].is_null() && m["default_voice_key"].is_null());
@@ -144,7 +147,7 @@ async fn factory_admin_lifecycle_and_user_isolation() {
     assert_eq!(m["default_options"], options);
     let (status, detail, _) = f.call("GET", &path, &c, &t, None, Value::Null).await;
     assert_eq!(status, 200);
-    assert_eq!(detail["model_count"], 2);
+    assert_eq!(detail["model_count"], 3);
     assert_eq!(detail["enabled_model_count"], 1);
     assert_eq!(
         f.call(
@@ -164,6 +167,7 @@ async fn factory_admin_lifecycle_and_user_isolation() {
         .call("GET", "/tts/clone-models", &c, &t, None, Value::Null)
         .await;
     assert_eq!(status, 200);
+    assert_eq!(clone_models["items"].as_array().unwrap().len(), 1);
     let factory_model = clone_models["items"]
         .as_array()
         .unwrap()

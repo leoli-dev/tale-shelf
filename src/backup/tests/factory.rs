@@ -2,6 +2,79 @@ use super::*;
 use crate::{db, files::Files};
 
 #[tokio::test]
+async fn factory_upgrade_and_restore_from_52_append_breeze_without_granting_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.sqlite");
+    let pool = retirement::legacy(&path, 52).await;
+    sqlx::raw_sql("
+        INSERT INTO tts_providers(id,kind,label,base_url,max_concurrency,chunk_chars,request_timeout_s,version,enabled,created_at_ms,updated_at_ms)
+        VALUES ('f','factory','工厂','https://example.invalid',1,100,300,7,1,1,1),
+               ('off','factory','停用','https://example.invalid',1,100,300,3,0,1,1),
+               ('vs','voicestudio','其他','https://example.invalid',1,100,300,2,1,1,1);
+        INSERT INTO tts_models(id,provider_id,model_key,display_name,sort_order,capabilities_json,option_schema_json,default_options_json,clone_enabled,created_at_ms,updated_at_ms)
+        VALUES ('q','f','qwen3-tts','自定义名称',5,'{}','{}','{\"speed\":1.25}',1,1,1),
+               ('c','f','cosyvoice3','CosyVoice3',2,'{}','{}','{}',0,1,1);
+    ").execute(&pool).await.unwrap();
+    let snapshot = retirement::archive(dir.path(), &pool, 52).await;
+    pool.close().await;
+    db::migrate(&path).await.unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let media = tempfile::tempdir().unwrap();
+    restore(&snapshot, state.path(), media.path())
+        .await
+        .unwrap();
+    let catalog = crate::tts::factory::provider::catalog();
+    let breeze = catalog
+        .models
+        .iter()
+        .find(|m| m.model_key == "breeze-tts-2")
+        .unwrap();
+    for db_path in [path, state.path().join("app.sqlite")] {
+        let pool = db::open_checked(&db_path).await.unwrap();
+        let rows = sqlx::query(
+            "SELECT * FROM tts_models WHERE model_key='breeze-tts-2' ORDER BY provider_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].get::<&str, _>("provider_id"), "f");
+        assert_eq!(rows[0].get::<i64, _>("sort_order"), 6);
+        assert_eq!(rows[1].get::<&str, _>("provider_id"), "off");
+        for row in rows {
+            let json =
+                |name: &str| serde_json::from_str::<serde_json::Value>(row.get(name)).unwrap();
+            assert_eq!(row.get::<&str, _>("display_name"), breeze.display_name);
+            assert!(row.get::<bool, _>("present"));
+            assert_ne!(row.get::<Option<bool>, _>("clone_enabled"), Some(true));
+            assert_eq!(
+                json("capabilities_json"),
+                serde_json::json!(breeze.capabilities)
+            );
+            assert_eq!(
+                json("option_schema_json"),
+                serde_json::json!(breeze.option_schema)
+            );
+            assert_eq!(
+                json("default_options_json"),
+                serde_json::json!(breeze.default_options)
+            );
+        }
+        let unchanged: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+            SELECT 1 FROM tts_models m JOIN tts_providers p ON p.id=m.provider_id
+            WHERE p.id='f' AND p.version=7 AND m.id='q' AND m.clone_enabled=1
+            AND m.display_name='自定义名称' AND json_extract(m.default_options_json,'$.speed')=1.25
+        ) AND NOT EXISTS(SELECT 1 FROM tts_models WHERE provider_id='vs')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(unchanged);
+    }
+}
+
+#[tokio::test]
 async fn factory_reports_survive_backup_restore_and_attempts_restore_quarantined() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("app.sqlite");

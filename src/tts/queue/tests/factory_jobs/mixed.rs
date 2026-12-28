@@ -253,12 +253,76 @@ async fn revision(t: &Trial, section: &str) -> String {
 }
 
 #[tokio::test]
-async fn mixed_single_generation_for_both_models_preserves_original_counts_and_coordinates() {
+async fn breeze_rejects_incompatible_transcripts_and_surfaces_context_limit() {
+    let mut t = Trial::new().await;
+    t.model = model_id(&t, "breeze-tts-2").await;
+    let marked = t.f.add_reference(5000, "[S1]测试逐字稿", "标记样音").await;
+    let (_, models) = t
+        .http
+        .call("GET", "/tts/clone-models", None, Value::Null)
+        .await;
+    for m in models["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["provider_kind"] == "factory")
+    {
+        let excluded = m["incompatible_reference_ids"].as_array().unwrap();
+        assert_eq!(
+            excluded.contains(&json!(marked)),
+            m["model_key"] == "breeze-tts-2"
+        );
+        assert!(!excluded.contains(&json!(t.reference)));
+    }
+    let section = t.f.section("甲乙丙丁").await;
+    let (status, body) = t
+        .http
+        .call_key(
+            "POST",
+            &format!("/sections/{section}/generate"),
+            "breeze-marked",
+            &[],
+            json!({"model_id":t.model,"reference_voice_id":marked}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"]["code"], "REFERENCE_VOICE_INELIGIBLE");
+    assert_eq!(
+        body["error"]["diagnostic"]["kind"],
+        "reference_reserved_marker"
+    );
+    assert!(!body.to_string().contains("测试逐字稿"));
+    assert_eq!(t.count("tts_factory_jobs").await, 0);
+
+    let id = t.add().await;
+    let mut task = t.submit(&id).await;
+    task["status"] = json!("failed");
+    task["phase"] = json!("failed");
+    task["error"] = json!({"code":"breeze_context_too_long","issues":[],"diagnostic":{"reason":"private text"}});
+    t.poll(&id, 200, task).await;
+    let (_, job) = t
+        .http
+        .call("GET", &format!("/jobs/{id}"), None, Value::Null)
+        .await;
+    assert_eq!(job["status"], "failed");
+    assert_eq!(job["error_code"], "FACTORY_BREEZE_CONTEXT_TOO_LONG");
+    assert_eq!(job["failure_preview"]["code"], "breeze_context_too_long");
+    assert!(job["error_message"]
+        .as_str()
+        .unwrap()
+        .contains("更短的参考音"));
+    assert!(job["reuse_until_ms"].is_null());
+    assert!(!job.to_string().contains("private text"));
+    t.server.empty();
+}
+
+#[tokio::test]
+async fn mixed_single_generation_for_all_models_preserves_original_counts_and_coordinates() {
     let mut t = Trial::new().await;
     let text = testdata::long_mixed();
     let chunks = mixed_chunks(&text).len() as u64;
     let mp3 = synthetic::mp3(24 * CHUNK_MS * chunks);
-    for key in ["qwen3-tts", "cosyvoice3"] {
+    for key in ["qwen3-tts", "cosyvoice3", "breeze-tts-2"] {
         let model = model_id(&t, key).await;
         let section = t.f.section(&text).await;
         let rev = revision(&t, &section).await;
@@ -369,7 +433,7 @@ async fn mixed_batch_reports_invalid_section_and_old_service_422_is_specific() {
     let invalid = t.f.section("甲乙\u{7}丙").await;
     let invalid_revision = revision(&t, &invalid).await;
     let valid = t.f.section(&text).await;
-    for key in ["qwen3-tts", "cosyvoice3"] {
+    for key in ["qwen3-tts", "cosyvoice3", "breeze-tts-2"] {
         let model = model_id(&t, key).await;
         let batch = json!({
             "model_id":model,
@@ -402,7 +466,7 @@ async fn mixed_batch_reports_invalid_section_and_old_service_422_is_specific() {
         assert!(!body.to_string().contains("kid"));
         assert_eq!(t.count("tts_batches WHERE book_id IS NOT NULL").await, 0);
     }
-    for key in ["qwen3-tts", "cosyvoice3"] {
+    for key in ["qwen3-tts", "cosyvoice3", "breeze-tts-2"] {
         let model = model_id(&t, key).await;
         let section = t.f.section(&text).await;
         let batch = json!({
