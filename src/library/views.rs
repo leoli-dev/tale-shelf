@@ -28,7 +28,8 @@ pub(crate) async fn book(tx: &mut Tx<'_>, user: &str, id: &str) -> Result<Value>
                 (SELECT count(*) FROM audio_renditions a WHERE a.section_id=s.id) AS rendition_count,
                 EXISTS(SELECT 1 FROM eligible_recordings a
                        WHERE a.section_id=s.id AND a.section_revision_id=s.current_revision_id) AS has_current,
-                EXISTS(SELECT 1 FROM tts_jobs j WHERE j.section_id=s.id AND j.owner_id=?) AS has_jobs
+                EXISTS(SELECT 1 FROM tts_jobs j WHERE j.section_id=s.id AND j.owner_id=?
+                       AND j.status IN ('queued','running','retry_wait','paused','failed')) AS has_jobs
          FROM chapters c JOIN sections s ON s.chapter_id=c.id
          JOIN section_revisions r ON r.id=s.current_revision_id AND r.section_id=s.id
          WHERE c.book_id=? ORDER BY c.position,s.position",

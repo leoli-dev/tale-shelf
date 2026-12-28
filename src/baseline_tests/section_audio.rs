@@ -341,14 +341,22 @@ async fn book_detail_audio_state() {
         "outdated_only"
     );
     let j = a.generate("synthetic-state-1").await;
-    for status in ["queued", "running", "failed"] {
+    for (status, expected) in [
+        ("queued", "queued"),
+        ("running", "running"),
+        ("retry_wait", "queued"),
+        ("paused", "queued"),
+        ("completed", "outdated_only"),
+        ("canceled", "outdated_only"),
+        ("failed", "failed"),
+    ] {
         sqlx::query("UPDATE tts_jobs SET status=? WHERE id=?")
             .bind(status)
             .bind(j["id"].as_str().unwrap())
             .execute(&a.f.pool)
             .await
             .unwrap();
-        assert_eq!(state(a.call("GET", &path, Value::Null).await.1), status);
+        assert_eq!(state(a.call("GET", &path, Value::Null).await.1), expected);
     }
     let _ = a.generate("synthetic-state-2").await;
     sqlx::query("UPDATE tts_jobs SET created_at_ms=1,updated_at_ms=1")
