@@ -26,6 +26,7 @@ import { ActionMenu } from '../../ui/ActionMenu';
 import { ChapterRow } from './ChapterRow';
 import { SectionDownloads } from './SectionDownloads';
 import { SectionRow } from './SectionRow';
+import { SectionList, useSectionWindow } from './SectionList';
 import { useReorder,type GestureOwner } from '../../features/reorder/useReorder';
 import { move,reorder as arrange,type Group } from '../../features/reorder/order';
 import { book,json,message,navigate,type Api,type Book,type Chapter,type Section } from '../../features/library/data';
@@ -64,6 +65,7 @@ export function BookPage({api,headerActions,params,onNotFound,bookPreview}:Pick<
  }, [bookPreview, value]);
  const displayBook = value ?? (loading ? preview : null);
  const allSections = useMemo(() => displayBook?.chapters.flatMap(c => c.sections) ?? [], [displayBook]);
+ const observeSections = useSectionWindow(allSections.length);
  usePageTrail({bookTitle:displayBook?.title,chapterTitle:displayBook?.chapters.find(c=>c.id===anchor)?.title});
  const mutation=useRef(false),publication=useRef(0),ownership=useRef<GestureOwner['current']>(null);
  const snapshots=useRef(0),writes=useRef(0),writeSettled=useRef<Promise<void>>(Promise.resolve()),directoryReads=useRef(0),continuationAllowed=useRef(true);
@@ -141,8 +143,11 @@ export function BookPage({api,headerActions,params,onNotFound,bookPreview}:Pick<
  async function sectionOrder(id:string,groups:Group[]):Promise<boolean>{const destination=groups.find(g=>g.items.includes(id));if(!value||!destination||!value.chapters.some(c=>c.id===destination.id))return false;const before=value;return run(async()=>{const response=await writeSectionOrder(api,before,id,groups);return response;},response=>setUndo({id,kind:'section',before,after:book(response)}),true,{id,chapter:destination.id});}
  const [undo,setUndo]=useState<{id:string;kind:'chapter'|'section';before:Book;after:Book}|null>(null);
  async function undoLast(){if(!undo||disabled)return;const last=undo;let expired=false;const saved=await run(async()=>{try{return await (last.kind==='chapter'?api.request('/books/{book_id}/chapter-order',{method:'PUT',pathParams:{book_id:bookId},...json({chapter_ids:last.before.chapters.map(c=>c.id)},last.after.version)}):writeSectionOrder(api,last.after,last.id,last.before.chapters.map(c=>({id:c.id,items:c.sections.map(s=>s.id)}))));}catch(e){expired=e instanceof ApiError&&e.status===412;throw e;}});if(saved||expired)setUndo(current=>current===last?null:current);}
+ const sectionById = useMemo(() => new Map(allSections.map(section => [section.id, section])), [allSections]);
+ const sectionGroups = useMemo(() => reordering && value
+   ? value.chapters.map(c => ({id:c.id, items:c.sections.map(s => s.id)})) : [], [reordering, value]);
  const chapters=useReorder({ownership,groups:[{id:'chapters',items:value?.chapters.map(c=>c.id)??[]}],disabled:disabled||!reordering,disabledReason,onAnnouncement:setAnnouncement,onCommit:chapterOrder,unit:'章',label:id=>value?.chapters.find(c=>c.id===id)?.title??''});
- const sections=useReorder({ownership,onPreviewGroup:id=>setClosed(previous=>{if(!previous.has(id))return previous;const next=new Set(previous);next.delete(id);return next;}),groups:value?.chapters.map(c=>({id:c.id,items:c.sections.map(s=>s.id)}))??[],disabled:disabled||!reordering,disabledReason,onAnnouncement:setAnnouncement,groupName:id=>value?.chapters.find(c=>c.id===id)?.title??'目标章',onCommit:sectionOrder,unit:'节',label:id=>value?.chapters.flatMap(c=>c.sections).find(s=>s.id===id)?.title??''});
+ const sections=useReorder({ownership,onPreviewGroup:id=>setClosed(previous=>{if(!previous.has(id))return previous;const next=new Set(previous);next.delete(id);return next;}),groups:sectionGroups,disabled:disabled||!reordering,disabledReason,onAnnouncement:setAnnouncement,groupName:id=>value?.chapters.find(c=>c.id===id)?.title??'目标章',onCommit:sectionOrder,unit:'节',label:id=>sectionById.get(id)?.title??''});
  function exitReorder(){if(busy||mutation.current)return;continuationAllowed.current=true;publication.current++;directoryReads.current++;chapters.cancel(false,false);sections.cancel(false,false);setAnnouncement("");setMode('browse');setUndo(null);requestAnimationFrame(()=>{const opener=modeOpener.current?.isConnected?modeOpener.current:modeOpenerChapter.current?document.getElementById(modeOpenerChapter.current)?.querySelector<HTMLElement>('.p0-chapter button[aria-haspopup]'):null;const target=[opener,selectButton.current,document.getElementById('book-search')].find(n=>n?.isConnected&&!n.matches(':disabled')&&n.getClientRects().length);target?.focus();});}
  useEffect(()=>{const leave=()=>{continuationAllowed.current=true;publication.current++;reads.current++;setMode('browse');setUndo(null);setSelected(new Set());};window.addEventListener('taleshelf:before-navigate',leave);return()=>window.removeEventListener('taleshelf:before-navigate',leave);},[]);
  useEffect(()=>{if(!reordering)return;function escape(e:KeyboardEvent){if(e.key==='Escape'&&!e.defaultPrevented&&!document.querySelector('dialog[open]')&&!chapters.active&&!sections.active&&!busy){e.preventDefault();exitReorder();}}window.addEventListener('keydown',escape);return()=>window.removeEventListener('keydown',escape);},[reordering,chapters.active,sections.active,busy]);
@@ -275,7 +280,7 @@ export function BookPage({api,headerActions,params,onNotFound,bookPreview}:Pick<
        : <p role="status" className="route-loading">正在加载…</p>}
    </div>
  );
- const orderedChapters=(chapters.preview?.[0].items??value.chapters.map(c=>c.id)).flatMap(id=>{const chapter=value.chapters.find(c=>c.id===id);return chapter?[chapter]:[];});
+ const orderedChapters = chapters.preview?.[0].items.flatMap(id => value.chapters.find(c => c.id === id) ?? []) ?? value.chapters;
  const removeTitle=removal?.section?.title??removal?.chapter?.title??value.title;
  return <div className="book-page">
   {downloads&&<SectionDownloads api={api} section={downloads} close={()=>setDownloads(undefined)}/>}
@@ -283,7 +288,51 @@ export function BookPage({api,headerActions,params,onNotFound,bookPreview}:Pick<
   {header}
   <input ref={cover} tabIndex={-1} disabled={disabled} className="book-file" type="file" accept="image/png,image/jpeg,image/webp" aria-label="选择封面" onChange={e=>{const file=e.target.files?.[0];if(file)void upload(file);e.target.value='';}}/>{notice&&<Banner icon="refresh">{notice}</Banner>}{error&&<Banner kind="warn">{error}<Button onClick={()=>void load()}>重新加载</Button></Banner>}{loading&&<p role="status">正在刷新…</p>}
   {hero}
-  {reordering&&<ReorderBar busy={disabled} picked={!!chapters.active||!!sections.active} canUndo={!!undo} onUndo={()=>void undoLast()} onDone={exitReorder}/>}{batchNotice&&<div className="book-batch-success"><Banner icon="check"><div className="book-batch-message"><span>{batchNotice}</span><a href="/queue">查看生成队列</a></div></Banner></div>}<p id="reorder-help" className="sr">Enter 或空格拿起，方向键移动，Enter 放下，Esc 取消。</p>{value.chapters.length>0&&<div className="book-contents-heading directory-heading"><h2>目录</h2><span className="directory-count">{value.chapters.length} 章</span>{!reordering&&!selecting&&<Button disabled={disabled} onClick={()=>setEditor({kind:'add'})}><Icon name="plus"/>添加章</Button>}</div>}<ol className={`p0-tree ${reordering?'book-tree-reorder':selecting?'book-tree-select':'book-tree-browse'}`} aria-label="目录">{orderedChapters.map(c=>{const shown=sections.preview?.find(g=>g.id===c.id)?.items.flatMap(id=>{const section=allSections.find(s=>s.id===id);return section?[section]:[];})??c.sections;return <li key={c.id} data-chapter-block data-drop-group="chapters" data-drop-id={c.id} id={`chapter-${c.id}`}><ChapterRow reordering={reordering} selection={selecting?{count:c.sections.filter(s=>selected.has(s.id)).length,toggle:()=>toggle(c.sections.map(s=>s.id))}:undefined} chapter={{...c,sections:shown}} expanded={!closed.has(c.id)} busy={disabled} reorder={chapters} onToggle={()=>setClosed(previous=>{const next=new Set(previous);if(next.has(c.id))next.delete(c.id);else next.add(c.id);return next;})} menu={<ActionMenu label={`${c.title} 的操作`} disabled={disabled} disabledReason={disabledReason}><Button onClick={e=>enterMode('reorder',e)}>调整顺序</Button><Button onClick={event=>setBatchScope({opening:openingPoint(event),scope:{kind:'chapter',chapter_id:c.id}})}>生成本章</Button><Button onClick={()=>setEditor({kind:'chapter',chapter:c})}>改名</Button><a href={`/books/${bookId}/chapters/${c.id}/add?mode=txt`}>添加一节（TXT）</a><a href={`/books/${bookId}/chapters/${c.id}/add?mode=paste`}>添加一节（粘贴）</a><Button disabled={value.chapters.indexOf(c)===0} title={value.chapters.indexOf(c)===0?'已经在最前面':undefined} onClick={()=>shiftChapter(c,-1)}>上移</Button><Button disabled={value.chapters.indexOf(c)===value.chapters.length-1} title={value.chapters.indexOf(c)===value.chapters.length-1?'已经在最后面':undefined} onClick={()=>shiftChapter(c,1)}>下移</Button><Button onClick={()=>openRemoval({kind:'chapter',chapter:c})}>删除这一章</Button></ActionMenu>}/>{!closed.has(c.id)&&<div data-drop-group={c.id}>{shown.length?<ol className="p0-sections">{shown.map((s,i)=><SectionRow reordering={reordering} selection={selecting?{checked:selected.has(s.id),toggle:()=>toggle([s.id])}:undefined} key={s.id} section={s} index={i} bookId={bookId} chapterId={c.id} busy={disabled} reorder={sections} menu={<ActionMenu label={`${s.title} 的操作`} disabled={disabled} disabledReason={disabledReason}>{s.audio.rendition_count>0&&<Button onClick={()=>setDownloads(s)}>下载音频</Button>}<Button onClick={()=>setEditor({kind:'section',chapter:c,section:s})}>改名</Button><Button onClick={()=>{setMoving({chapter:c,section:s});setTarget(c.id);setPosition('0');}}>移动到…</Button><Button disabled={i===0} title={i===0?'已经在最前面':undefined} onClick={()=>shiftSection(c,s,-1)}>上移</Button><Button disabled={i===c.sections.length-1} title={i===c.sections.length-1?'已经在最后面':undefined} onClick={()=>shiftSection(c,s,1)}>下移</Button><Button onClick={()=>openRemoval({kind:'section',chapter:c,section:s})}>删除这一节</Button></ActionMenu>}/>)}</ol>:<p className="p0-empty">这一章还没有节。<a href={`/books/${bookId}/chapters/${c.id}/add`}>添加一节</a></p>}</div>}</li>;})}</ol>{!value.chapters.length&&<p className="p0-empty">这本书还没有章。<Button onClick={()=>setEditor({kind:'add'})}><Icon name="plus"/>&nbsp;添加章</Button></p>}<p role="status" className="p0-live">{announcement}</p>
+  {reordering&&<ReorderBar busy={disabled} picked={!!chapters.active||!!sections.active} canUndo={!!undo} onUndo={()=>void undoLast()} onDone={exitReorder}/>}{batchNotice&&<div className="book-batch-success"><Banner icon="check"><div className="book-batch-message"><span>{batchNotice}</span><a href="/queue">查看生成队列</a></div></Banner></div>}<p id="reorder-help" className="sr">Enter 或空格拿起，方向键移动，Enter 放下，Esc 取消。</p>{value.chapters.length>0&&<div className="book-contents-heading directory-heading"><h2>目录</h2><span className="directory-count">{value.chapters.length} 章</span>{!reordering&&!selecting&&<Button disabled={disabled} onClick={()=>setEditor({kind:'add'})}><Icon name="plus"/>添加章</Button>}</div>}
+  <ol className={`p0-tree ${reordering?'book-tree-reorder':selecting?'book-tree-select':'book-tree-browse'}`} aria-label="目录">
+   {orderedChapters.map((c, chapterIndex) => {
+    const shown = sections.preview?.find(g => g.id === c.id)?.items.flatMap(id => sectionById.get(id) ?? []) ?? c.sections;
+    return (
+     <li key={c.id} data-chapter-block data-drop-group="chapters" data-drop-id={c.id} id={`chapter-${c.id}`}>
+      <ChapterRow reordering={reordering} chapter={{...c,sections:shown}} expanded={!closed.has(c.id)} busy={disabled} reorder={chapters}
+       selection={selecting ? {count:c.sections.filter(s => selected.has(s.id)).length, toggle:() => toggle(c.sections.map(s => s.id))} : undefined}
+       onToggle={() => setClosed(previous => {
+        const next = new Set(previous);
+        if (next.has(c.id)) next.delete(c.id);
+        else next.add(c.id);
+        return next;
+       })}
+       menu={<ActionMenu label={`${c.title} 的操作`} disabled={disabled} disabledReason={disabledReason}>
+        <Button onClick={e => enterMode('reorder',e)}>调整顺序</Button>
+        <Button onClick={event => setBatchScope({opening:openingPoint(event),scope:{kind:'chapter',chapter_id:c.id}})}>生成本章</Button>
+        <Button onClick={() => setEditor({kind:'chapter',chapter:c})}>改名</Button>
+        <a href={`/books/${bookId}/chapters/${c.id}/add?mode=txt`}>添加一节（TXT）</a>
+        <a href={`/books/${bookId}/chapters/${c.id}/add?mode=paste`}>添加一节（粘贴）</a>
+        <Button disabled={chapterIndex===0} title={chapterIndex===0?'已经在最前面':undefined} onClick={() => shiftChapter(c,-1)}>上移</Button>
+        <Button disabled={chapterIndex===value.chapters.length-1} title={chapterIndex===value.chapters.length-1?'已经在最后面':undefined} onClick={() => shiftChapter(c,1)}>下移</Button>
+        <Button onClick={() => openRemoval({kind:'chapter',chapter:c})}>删除这一章</Button>
+       </ActionMenu>} />
+      {!closed.has(c.id) && <div data-drop-group={c.id}>
+       {shown.length ? <SectionList sections={shown} observe={observeSections} first={chapterIndex===0}
+        pinned={reordering ? sections.lastPicked : null} renderRow={(s,i,compact) => (
+        <SectionRow key={s.id} compact={compact} section={s} index={i} total={shown.length} bookId={bookId} chapterId={c.id}
+         reordering={reordering} busy={disabled} reorder={sections} dropAfter={shown[i+1]?.id===sections.active}
+         selection={selecting ? {checked:selected.has(s.id), toggle:() => toggle([s.id])} : undefined}
+         menu={!compact && !selecting && !reordering && <ActionMenu label={`${s.title} 的操作`} disabled={disabled} disabledReason={disabledReason}>
+          {s.audio.rendition_count>0 && <Button onClick={() => setDownloads(s)}>下载音频</Button>}
+          <Button onClick={() => setEditor({kind:'section',chapter:c,section:s})}>改名</Button>
+          <Button onClick={() => {setMoving({chapter:c,section:s});setTarget(c.id);setPosition('0');}}>移动到…</Button>
+          <Button disabled={i===0} title={i===0?'已经在最前面':undefined} onClick={() => shiftSection(c,s,-1)}>上移</Button>
+          <Button disabled={i===c.sections.length-1} title={i===c.sections.length-1?'已经在最后面':undefined} onClick={() => shiftSection(c,s,1)}>下移</Button>
+          <Button onClick={() => openRemoval({kind:'section',chapter:c,section:s})}>删除这一节</Button>
+         </ActionMenu>} />
+       )} /> : <p className="p0-empty">这一章还没有节。<a href={`/books/${bookId}/chapters/${c.id}/add`}>添加一节</a></p>}
+      </div>}
+     </li>
+    );
+   })}
+  </ol>
+  {!value.chapters.length&&<p className="p0-empty">这本书还没有章。<Button onClick={()=>setEditor({kind:'add'})}><Icon name="plus"/>&nbsp;添加章</Button></p>}<p role="status" className="p0-live">{announcement}</p>
 
  {selecting&&(
   <SelectionBar sections={allSections.filter(section=>selected.has(section.id))}
@@ -304,6 +353,6 @@ export function BookPage({api,headerActions,params,onNotFound,bookPreview}:Pick<
    }}/>
  )}
  <Sheet open={!!editor} onClose={()=>setEditor(null)} closeDisabled={busy} title={editor?.kind==='book'?'编辑书名和作者':editor?.kind==='add'?'添加章':'改名'}><form className="library-form" key={`${editor?.kind}-${editor?.chapter?.id}-${editor?.section?.id}`} onSubmit={save}><label>{editor?.kind==='book'?'书名':editor?.kind==='section'?'节名':'章名'}<input name="title" data-initial-focus required maxLength={200} defaultValue={editor?.kind==='book'?value.title:editor?.section?.title??editor?.chapter?.title??''} disabled={disabled}/></label>{editor?.kind==='book'&&<label>作者（可选）<input name="author" maxLength={200} defaultValue={value.author} disabled={disabled}/></label>}{error&&<p role="alert">{error}</p>}<div className="library-tools"><Button variant="primary" type="submit" disabled={disabled}>{busy?'正在保存…':'保存'}</Button><Button onClick={()=>setEditor(null)} disabled={disabled}>取消</Button></div></form></Sheet>
- <Sheet open={!!moving} onClose={()=>setMoving(null)} closeDisabled={busy} title="移动到…" subtitle={moving?.section.title} subtitleKind="book"><form className="library-form" onSubmit={e=>{e.preventDefault();if(moving)void sectionOrder(moving.section.id,move(value.chapters.map(c=>({id:c.id,items:c.sections.map(s=>s.id)})),moving.section.id,target,position==='end'?(value.chapters.find(c=>c.id===target)?.sections.filter(s=>s.id!==moving.section.id).length??0):Number(position))).then(saved=>{if(saved)setMoving(null);});}}><label>目标章<select value={target} onChange={e=>{setTarget(e.target.value);setPosition('0');}} disabled={disabled}>{value.chapters.map(c=><option key={c.id} value={c.id}>{c.title}</option>)}</select></label><label>位置<select value={position} onChange={e=>setPosition(e.target.value)} disabled={disabled}><option value="0">开头</option><option value="end">末尾</option>{value.chapters.find(c=>c.id===target)?.sections.filter(s=>s.id!==moving?.section.id).map((s,i)=><option key={s.id} value={i+1}>「{s.title}」之后</option>)}</select></label>{error&&<p role="alert">{error}</p>}<div className="library-tools"><Button variant="primary" type="submit" disabled={disabled}>{busy?'正在移动…':'移动'}</Button><Button disabled={disabled} onClick={()=>setMoving(null)}>取消</Button></div></form></Sheet>
+ <Sheet open={!!moving} onClose={()=>setMoving(null)} closeDisabled={busy} title="移动到…" subtitle={moving?.section.title} subtitleKind="book"><form className="library-form" onSubmit={e=>{e.preventDefault();if(moving)void sectionOrder(moving.section.id,move(value.chapters.map(c=>({id:c.id,items:c.sections.map(s=>s.id)})),moving.section.id,target,position==='end'?(value.chapters.find(c=>c.id===target)?.sections.filter(s=>s.id!==moving.section.id).length??0):Number(position))).then(saved=>{if(saved)setMoving(null);});}}><label>目标章<select value={target} onChange={e=>{setTarget(e.target.value);setPosition('0');}} disabled={disabled}>{value.chapters.map(c=><option key={c.id} value={c.id}>{c.title}</option>)}</select></label><label>位置<select value={position} onChange={e=>setPosition(e.target.value)} disabled={disabled}><option value="0">开头</option><option value="end">末尾</option>{moving&&value.chapters.find(c=>c.id===target)?.sections.filter(s=>s.id!==moving?.section.id).map((s,i)=><option key={s.id} value={i+1}>「{s.title}」之后</option>)}</select></label>{error&&<p role="alert">{error}</p>}<div className="library-tools"><Button variant="primary" type="submit" disabled={disabled}>{busy?'正在移动…':'移动'}</Button><Button disabled={disabled} onClick={()=>setMoving(null)}>取消</Button></div></form></Sheet>
  <ConfirmDialog open={!!removal} onClose={closeRemoval} onConfirm={()=>void remove()} busy={busy} confirmDisabled={removal?.kind!=='book'&&!removalArmed} disabledReason="请先重新读取并确认删除对象" title={removal?.kind==='book'?'把这本书移到回收站？':removal?.kind==='chapter'?'永久删除这一章？':'永久删除这一节？'} subtitle={removeTitle} label={removal?.kind==='book'?'移到回收站':'永久删除'} danger={removal?.kind!=='book'}><p>{removal?.kind==='book'?`《${value.title}》会移到回收站，可以在回收站恢复。`:removal?.kind==='chapter'?`将永久删除章《${removeTitle}》及其中 ${removal.chapter!.sections.length} 节的全部正文和历史版本，以及 ${removal.chapter!.sections.reduce((n,s)=>n+s.audio.rendition_count,0)} 个音频，无法恢复。`:`将永久删除节《${removeTitle}》的全部正文和历史版本，以及 ${removal?.section?.audio.rendition_count??0} 个音频，无法恢复。`}</p>{removal&&removal.kind!=='book'&&!removalArmed&&<Button disabled={busy} onClick={()=>void refreshRemoval(removal)}>重新读取并确认</Button>}{error&&<p role="alert">{error}</p>}</ConfirmDialog></div>;
 }

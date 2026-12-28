@@ -6,7 +6,10 @@ import { sectionUrl, type Section } from "../../features/library/data";
 import "./SectionRow.css";
 export function SectionRow({
   section,
+  compact = false,
   index,
+  total,
+  dropAfter,
   bookId,
   chapterId,
   reorder,
@@ -16,7 +19,10 @@ export function SectionRow({
   reordering = false,
 }: {
   section: Section;
+  compact?: boolean;
   index: number;
+  total: number;
+  dropAfter: boolean;
   bookId: string;
   chapterId: string;
   reorder: ReturnTypeOfReorder;
@@ -25,47 +31,62 @@ export function SectionRow({
   reordering?: boolean;
   selection?: { checked: boolean; toggle: () => void };
 }) {
+  // The presentational block wrappers must not erase list semantics on rows.
+  const item = {role: "listitem", "aria-posinset": index + 1, "aria-setsize": total};
+  const row = compact ? "p0-srow compact" : "p0-srow";
+  const number = !compact && <span className="idx">{index + 1}</span>;
+  const details = !compact && (
+    <>
+      <span className="chars">{section.char_count.toLocaleString()} 字</span>
+      <AudioStateIcon audio={section.audio} />
+    </>
+  );
   if (selection)
     return (
       <li
-        className={"p0-srow selecting" + (selection.checked ? " picked" : "")}
+        {...item}
+        className={row + " selecting" + (selection.checked ? " picked" : "")}
       >
         <label className="section-selection">
-          <span className="bt-pick">
+          {!compact && <span className="bt-pick">
             <input
               type="checkbox"
               aria-label={"选择 " + section.title}
               checked={selection.checked}
               onChange={selection.toggle}
             />
-          </span>
-          <span className="idx">{index + 1}</span>
+          </span>}
+          {number}
           <span className="section-selection-title">{section.title}</span>
-          <span className="chars">
-            {section.char_count.toLocaleString()} 字
-          </span>
-          <AudioStateIcon audio={section.audio} />
-          <span className="selection-menu-gap" />
+          {details}
+          {!compact && <span className="selection-menu-gap" />}
         </label>
       </li>
     );
   return (
     <li
-      className={`p0-srow ${reorder.active === section.id ? "lifted" : reorder.preview?.some((g) => g.items.indexOf(section.id) + 1 === g.items.indexOf(reorder.active ?? "")) ? "drop-after" : ""}`}
+      {...item}
+      className={row + (reorder.active === section.id ? " lifted" : dropAfter ? " drop-after" : "")}
       data-drop-group={chapterId}
       data-drop-id={section.id}
     >
-      {reordering && <ReorderHandle
+      {!compact && reordering && <ReorderHandle
         id={section.id}
         title={section.title}
         reorder={reorder}
         disabled={busy}
       />}
-      <span className="idx">{index + 1}</span>
-      <a tabIndex={reordering?-1:undefined} aria-disabled={reordering||undefined} onClick={e=>{if(reordering)e.preventDefault();}} href={reordering?undefined:sectionUrl(bookId, chapterId, section.id)}>{section.title}</a>
-      <span className="chars">{section.char_count.toLocaleString()} 字</span>
-      <AudioStateIcon audio={section.audio} />
-      {reordering?<span/>:menu}
+      {number}
+      <a
+        tabIndex={reordering ? -1 : undefined}
+        aria-disabled={reordering || undefined}
+        onClick={reordering ? event => event.preventDefault() : undefined}
+        href={reordering ? undefined : sectionUrl(bookId, chapterId, section.id)}
+      >
+        {section.title}
+      </a>
+      {details}
+      {!compact && (reordering ? <span/> : menu)}
     </li>
   );
 }
