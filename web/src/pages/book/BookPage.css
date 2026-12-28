@@ -8,16 +8,26 @@
 .book-resume-action>span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .book-tree-reorder .p0-chapter { top: calc(var(--shell-header-height,60px) + var(--reorder-bar-height,0px) + 6px); }
 .book-tree-reorder [data-reorder-handle] { scroll-margin-top: calc(var(--shell-header-height,60px) + var(--reorder-bar-height,0px) + 60px); scroll-margin-bottom: 6px; }
-.book-tree-browse .p0-srow { grid-template-columns: 40px minmax(0,1fr) auto 18px 44px; }
+.book-tree-browse .p0-srow { grid-template-columns: var(--index-width) minmax(0,1fr) auto 18px 44px; }
 .book-tree-browse .p0-srow .idx { padding-left: 4px; }
 .book-tree-browse .p0-chapter { padding-left: 0; }
 .book-tree-reorder .p0-srow a { pointer-events: none; }
 .book-tree-reorder .p0-srow { background: color-mix(in srgb, var(--accent) 4%, transparent); }
 .book-tree-reorder .p0-srow.lifted { background: var(--selected); }
-@media(max-width:767px){.book-tree-browse .p0-srow { grid-template-columns: 30px minmax(0,1fr) 18px 44px; }}
+@media(max-width:767px){.book-tree-browse .p0-srow { grid-template-columns: var(--index-width) minmax(0,1fr) 18px 44px; }}
 .p0-tree { list-style: none; margin: 28px 0 0; padding: 0; }
 .p0-tree>li{scroll-margin-top:calc(var(--shell-header-height,60px) + 8px)}
-.p0-sections { list-style: none; margin: 0 0 12px; padding: 0; }
+.p0-sections {
+  --index-width: max(var(--index-min, 40px), calc(16px + var(--section-digits) * .6rem));
+  list-style: none; margin: 0 0 12px; padding: 0;
+}
+@media(max-width:767px){.p0-sections { --index-min: 30px; }}
+.section-block > ol { list-style: none; margin: 0; padding: 0; }
+.section-block { content-visibility:auto; contain-intrinsic-block-size:auto calc(var(--block-rows) * var(--section-height)); }
+/* Size the tail up front so End lands on the final row even with wrapped titles. */
+.p0-tree>li:last-child .section-block:nth-last-child(-n+3) { content-visibility:visible; }
+.p0-srow.compact a, .p0-srow.compact .section-selection-title {grid-column:3;}
+.book-tree-browse .p0-srow.compact a {grid-column:2;}
 .p0-empty { padding: 14px 4px 18px 88px; font-size: 13.5px; color: var(--muted); }
 .book-page .p0-empty a{display:inline-flex;align-items:center;min-width:44px;min-height:44px}
 .p0-live { margin-top: 10px; font-size: 13px; color: var(--accent-soft); }
@@ -47,7 +57,8 @@
 :where(html[data-site-style="reading-room"]) .book-page .p0-tree { margin-top:0 }
 :where(html[data-site-style="reading-room"]) .book-page .p0-chapter { min-height:56px }
 :where(html[data-site-style="reading-room"]) .book-page .p0-chapter h2 { font-size:17px }
-:where(html[data-site-style="reading-room"]) .book-page .p0-srow { border-radius:0;min-height:50px }
+:where(html[data-site-style="reading-room"]) .book-page .p0-sections { --section-height:50px }
+:where(html[data-site-style="reading-room"]) .book-page .p0-srow { border-radius:0;min-height:var(--section-height) }
 :where(html[data-site-style="reading-room"]) .book-page .p0-srow .idx { font:italic 15px Georgia,serif;color:var(--muted) }
 :where(html[data-site-style="reading-room"]) .book-page .p0-srow a:hover { color:var(--accent) }
 :where(html[data-site-style="reading-room"]) .book-page .p0-empty { padding:20px 10px 20px 44px }
@@ -82,8 +93,10 @@
 :where(html[data-site-style="orbit-glass"]) .p0-tree .p0-chapter h2 {font:550 16px/1.5 var(--sans)}
 :where(html[data-site-style="orbit-glass"]) .p0-chapter > [aria-expanded] .ui-icon {transition:transform .28s var(--spring)}
 :where(html[data-site-style="orbit-glass"]) .p0-chapter > [aria-expanded=false] .ui-icon {transform:rotate(-90deg)}
-:where(html[data-site-style="orbit-glass"]) .p0-tree .p0-srow { min-height:52px; border-radius:0; }
-:where(html[data-site-style="orbit-glass"]) .p0-tree .p0-srow:last-child { border:0; }
+:where(html[data-site-style="orbit-glass"]) .p0-tree .p0-sections { --section-height:52px }
+:where(html[data-site-style="orbit-glass"]) .p0-tree .p0-srow { min-height:var(--section-height); border-radius:0; }
+:where(html[data-site-style="orbit-glass"]) .p0-sections>.p0-srow:last-child,
+:where(html[data-site-style="orbit-glass"]) .section-block:last-child .p0-srow:last-child { border:0; }
 :where(html[data-site-style="orbit-glass"]) .p0-tree .p0-srow a,:where(html[data-site-style="orbit-glass"]) .p0-tree .section-selection-title { font-family:var(--sans); }
 :where(html[data-site-style="orbit-glass"]) .book-page>.p0-empty { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:10px; margin:36px auto; padding:12px; }
 @media(max-width:767px) {

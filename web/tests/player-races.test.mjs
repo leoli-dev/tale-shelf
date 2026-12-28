@@ -277,6 +277,33 @@ test('confirmed rendition or section deletion fences a pending requested start',
  for(const kind of ['rendition','section']){let release;const {engine:e,audio:a}=fixture(p=>p==='/books/{id}'?new Promise(resolve=>release=()=>resolve(book)):undefined);try{const pending=e.start('book','first','alternate');if(kind==='rendition')e.forgetRendition('alternate');else e.forgetSections(['first']);release();await pending;assert.equal(e.state.phase,'idle');assert.equal(a.src,'');}finally{e.dispose();}}
 });
 
+test('book entry skips thousands of empty sections but verifies candidates and newer checkpoints',async()=>{
+ const sections=Array.from({length:2166},(_,i)=>({id:String(i),audio:{rendition_count:0}}));
+ const directory={...book,chapters:[{...book.chapters[0],sections}]};
+ const reads=[];
+ let checkpoint;
+ const {engine}=fixture((path,options)=>{
+  if(path==='/books/{id}/listening')return checkpoint??Promise.reject(new ApiError('http','missing',404));
+  if(path==='/playback/progress')return {items:[{...checkpoint,duration_ms:60000,completed:false}]};
+  if(path==='/sections/{id}/audio'){
+   const id=options.pathParams.id;
+   reads.push(id);
+   return view(id,id==='2164');
+  }
+ });
+ try{
+  assert.equal(await engine.bookEntry(directory),null);
+  assert.deepEqual(reads,[]);
+  // An old recording can still be explicitly selected, so has_current alone is insufficient.
+  sections[2164].audio=sections[2165].audio={rendition_count:1,has_current:false,state:'outdated_only'};
+  assert.deepEqual(await engine.bookEntry(directory),{sectionId:'2165',renditionId:'2165',resume:false});
+  assert.deepEqual(reads.splice(0),['2164','2165']);
+  checkpoint={section_id:'42',rendition_id:'42',position_ms:100,client_ts_ms:0};
+  assert.deepEqual(await engine.bookEntry(directory),{sectionId:'42',renditionId:'42',resume:true});
+  assert.deepEqual(reads,['42']);
+ }finally{engine.dispose();}
+});
+
 test('book entry follows unfinished, completed, missing-effective and empty-library rules',async()=>{
  let location={section_id:'first',rendition_id:'first',position_ms:0,client_ts_ms:0},completed=false,firstAudio=true,lastAudio=true;
  const {engine:e}=fixture((p,o)=>{

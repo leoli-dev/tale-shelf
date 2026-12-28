@@ -61,6 +61,46 @@ test('outgoing restore frames cannot focus or scroll the next route',()=>{
  const stop=installNavigation(win,()=>{});navigate('/first');navigate('/second');frames[0]();assert.equal(focus,0);frames[1]();assert.equal(focus,1);stop();
 });
 
+test('Back restores the opened directory link after wrapped titles change block heights',async t=>{
+ const css=globalThis.CSS;
+ globalThis.CSS={escape:s=>s};
+ const win=new Browser(),frames=[];
+ let top=37000,visible=true,focused='';
+ const main={scrollTop:0,focus(){focused='main';}};
+ const link={
+  id:'book-section-s',href:'https://synthetic/books/b/chapters/c/sections/s',
+  hasAttribute:()=>false,closest:()=>null,matches:()=>false,getClientRects:()=>[{}],
+  getBoundingClientRect:()=>({top:top-win.scrollY}),focus(){focused='link';},
+ };
+ win.document.closest=selector=>selector==='a[href]'?link:null;
+ win.document.querySelector=selector=>selector==='#book-section-s'?(visible?link:null):main;
+ win.document.getElementById=()=>main;
+ win.requestAnimationFrame=callback=>frames.push(callback);
+ win.scrollTo=(_,y)=>{win.scrollY=y;};
+ const frame=()=>frames.splice(0).forEach(f=>f());
+ const stop=installNavigation(win,()=>{});
+ t.after(()=>{stop();globalThis.CSS=css;});
+ navigate('/books/b');frame();
+ const open=()=>{
+  // A touch activation does not always update activeElement.
+  const click=Object.assign(new Event('click',{cancelable:true}),{button:0});
+  win.document.dispatchEvent(click);frame();
+  assert.equal(win.location.pathname,'/books/b/chapters/c/sections/s');
+ };
+ win.scrollY=36700;
+ open();
+ top=26000;
+ win.history.go(-1);await flush();frame();
+ assert.equal(focused,'link');
+ assert.equal(link.getBoundingClientRect().top,300);
+ // If the section was deleted while reading, use normal pixel restoration.
+ open();
+ visible=false;
+ win.history.go(-1);await flush();frame();
+ assert.equal(focused,'main');
+ assert.equal(win.scrollY,25700);
+});
+
 test('revision POP waits for destination DOM and its exact pending bookmark, without repeating scroll',async()=>{
  const previous=globalThis.MutationObserver;let notify;
  globalThis.MutationObserver=class{constructor(callback){notify=callback;}observe(){}disconnect(){}};

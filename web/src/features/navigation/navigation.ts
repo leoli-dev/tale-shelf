@@ -25,8 +25,20 @@ export function installNavigation(win:Window,changed:()=>void){
  win.history.replaceState({...win.history.state,[key]:index},'',win.location.href);
  let installed=true,interaction=0,scrollInput=0;const focusInput=()=>{interaction++;};win.document.addEventListener('focusin',focusInput,true);const interacted=()=>{interaction++;scrollInput++;};const inputEvents=['keydown','pointerdown','wheel','touchstart'] as const;inputEvents.forEach(name=>win.document.addEventListener(name,interacted,true));
  let restoring=false,replaying=false,pending:NavigationTransaction|null=null,afterRestore:(()=>void)|null=null,pendingScrollResetVisit:number|null=null;
- const views=new Map<number,{y:number;main:number;side:number;focus:string|null}>();let restoreObserver:MutationObserver|null=null,restoreTimer:ReturnType<typeof setTimeout>|null=null,bookmarkTimer:ReturnType<typeof setTimeout>|null=null,releaseRestore:(()=>void)|null=null;
- function capture(){const node=win.document.activeElement as HTMLElement|null;views.set(index,{y:win.scrollY,main:win.document.querySelector<HTMLElement>('.section-main')?.scrollTop??0,side:win.document.querySelector<HTMLElement>('.section-reader-side')?.scrollTop??0,focus:node?.id?`#${CSS.escape(node.id)}`:node?.getAttribute('aria-label')?`${node.tagName.toLowerCase()}[aria-label=${JSON.stringify(node.getAttribute('aria-label'))}]`:null});}
+ const views=new Map<number,{y:number;main:number;side:number;focus:string|null;sectionTop?:number}>();
+ let restoreObserver:MutationObserver|null=null,restoreTimer:ReturnType<typeof setTimeout>|null=null,bookmarkTimer:ReturnType<typeof setTimeout>|null=null,releaseRestore:(()=>void)|null=null;
+ function capture(link?:HTMLAnchorElement){
+  // Touch navigation may activate a link without focusing it.
+  const section=link?.id?.startsWith('book-section-')?link:null;
+  const node=section??win.document.activeElement as HTMLElement|null;
+  views.set(index,{
+   y:win.scrollY,
+   main:win.document.querySelector<HTMLElement>('.section-main')?.scrollTop??0,
+   side:win.document.querySelector<HTMLElement>('.section-reader-side')?.scrollTop??0,
+   focus:node?.id?`#${CSS.escape(node.id)}`:node?.getAttribute('aria-label')?`${node.tagName.toLowerCase()}[aria-label=${JSON.stringify(node.getAttribute('aria-label'))}]`:null,
+   sectionTop:section?.getBoundingClientRect().top,
+  });
+ }
  function stopRestore(){restoreObserver?.disconnect();if(restoreTimer)clearTimeout(restoreTimer);if(bookmarkTimer)clearTimeout(bookmarkTimer);releaseRestore?.();releaseRestore=null;}
  function restore(preserveAfterLayout=false){
   stopRestore();const view=views.get(index),restoreVisit=visit.id;let cancelled=false,ownFocus=false,viewportRestored=false;
@@ -54,7 +66,20 @@ export function installNavigation(win:Window,changed:()=>void){
     ownFocus=true;node.focus({preventScroll:true});ownFocus=false;
    }
    // The bookmark deadline starts at reader readiness, independently of body loading.
-   if(!viewportRestored){if(restoreTimer)clearTimeout(restoreTimer);if(waiting)bookmarkTimer=setTimeout(()=>{apply(true);stopRestore();},3000);const targetY=view?.y??0,targetMain=view?.main??0,movedWin=Math.abs((win.scrollY??0)-targetY)>0.5,movedMain=!!main&&Math.abs(main.scrollTop-targetMain)>0.5;if(movedWin||movedMain)navScroll={visitId:restoreVisit,windowTop:movedWin?targetY:null,mainTop:movedMain?targetMain:null};win.scrollTo(0,targetY);if(main)main.scrollTop=targetMain;viewportRestored=true;}
+   if(!viewportRestored){
+    if(restoreTimer)clearTimeout(restoreTimer);
+    if(waiting)bookmarkTimer=setTimeout(()=>{apply(true);stopRestore();},3000);
+    // Wrapped titles change the height of a directory as blocks are laid out.
+    // Restore the opened link's viewport position, falling back if it was removed.
+    const targetY=node===saved&&view?.sectionTop!==undefined
+     ? Math.max(0,win.scrollY+node.getBoundingClientRect().top-view.sectionTop)
+     : view?.y??0;
+    const targetMain=view?.main??0,movedWin=Math.abs((win.scrollY??0)-targetY)>0.5,movedMain=!!main&&Math.abs(main.scrollTop-targetMain)>0.5;
+    if(movedWin||movedMain)navScroll={visitId:restoreVisit,windowTop:movedWin?targetY:null,mainTop:movedMain?targetMain:null};
+    win.scrollTo(0,targetY);
+    if(main)main.scrollTop=targetMain;
+    viewportRestored=true;
+   }
    return !waiting;
   };
   const finish=()=>{restoreObserver?.disconnect();if(restoreTimer)clearTimeout(restoreTimer);if(preserveAfterLayout&&view)win.requestAnimationFrame(()=>{if(!cancelled&&visit.id===restoreVisit){viewportRestored=false;apply();stopRestore();}});else stopRestore();};
@@ -66,9 +91,9 @@ export function installNavigation(win:Window,changed:()=>void){
  }
  function commit(kind:'push'|'pop',preserveView=false,bookmarkJump=false,readAlongJump=false,onCommit?:(visitId:number)=>void,resetScroll=false){stopRestore();visit={id:visit.id+1,kind};const needReset=resetScroll&&(win.scrollY??0)>0;pendingScrollResetVisit=needReset?visit.id:null;navScroll=needReset?{visitId:visit.id,windowTop:0,mainTop:null}:null;onCommit?.(visit.id);win.dispatchEvent(new Event('taleshelf:navigation-commit'));changed();const committed=visit.id,committedInteraction=interaction,committedScrollInput=scrollInput;win.requestAnimationFrame(()=>{if(pendingScrollResetVisit===committed)pendingScrollResetVisit=null;if(!installed||visit.id!==committed)return;if(needReset){if(scrollInput!==committedScrollInput)clearNavigationScroll(committed);else if(navScroll?.visitId===committed&&(win.scrollY??0)>0)win.scrollTo?.(0,0);return;}if(interaction!==committedInteraction)return;const anchoredReader=/^\/books\/[^/]+\/chapters\/[^/]+\/sections\/[^/]+$/.test(win.location.pathname)&&new URLSearchParams(win.location.search).has('offset');if(!bookmarkJump&&!readAlongJump&&!(kind==='push'&&anchoredReader&&!preserveView))restore(preserveView);});}
  function request(to:string,run:()=>void){if(pending)return;let settled=false;const transaction:NavigationTransaction={to,proceed(){if(settled)return;settled=true;pending=null;run();},cancel(){settled=true;pending=null;afterRestore=null;}};pending=transaction;const event=new CustomEvent<NavigationTransaction>('taleshelf:before-navigate',{cancelable:true,detail:transaction});if(win.dispatchEvent(event))transaction.proceed();}
- function push(to:string,options:Options={}){const url=new URL(to,win.location.href);if(url.origin!==win.location.origin)return;const target=url.pathname+url.search+url.hash,same=target===win.location.pathname+win.location.search+win.location.hash;if(same&&!options.bookmarkJump&&!options.readAlongJump)return;request(target,()=>{if(!options.replace||!options.preserveView)capture();const carryReset=!!options.replace&&!!options.preserveView&&!!options.readAlongJump&&pendingScrollResetVisit===visit.id;if(!same){if(options.replace)win.history.replaceState({...win.history.state,[key]:index},'',target);else{index++;win.history.pushState({[key]:index},'',target);}}const resetScroll=(!same&&!!options.readAlongJump&&!options.preserveView)||carryReset;commit(options.replace&&options.preserveView?visit.kind==='pop'?'pop':'push':'push',!!options.replace&&!!options.preserveView,!!options.bookmarkJump,!!options.readAlongJump,options.onCommit,resetScroll);});}
+ function push(to:string,options:Options={},link?:HTMLAnchorElement){const url=new URL(to,win.location.href);if(url.origin!==win.location.origin)return;const target=url.pathname+url.search+url.hash,same=target===win.location.pathname+win.location.search+win.location.hash;if(same&&!options.bookmarkJump&&!options.readAlongJump)return;request(target,()=>{if(!options.replace||!options.preserveView)capture(link);const carryReset=!!options.replace&&!!options.preserveView&&!!options.readAlongJump&&pendingScrollResetVisit===visit.id;if(!same){if(options.replace)win.history.replaceState({...win.history.state,[key]:index},'',target);else{index++;win.history.pushState({[key]:index},'',target);}}const resetScroll=(!same&&!!options.readAlongJump&&!options.preserveView)||carryReset;commit(options.replace&&options.preserveView?visit.kind==='pop'?'pop':'push':'push',!!options.replace&&!!options.preserveView,!!options.bookmarkJump,!!options.readAlongJump,options.onCommit,resetScroll);});}
  function pop(){const next=win.history.state?.[key];if(!Number.isInteger(next)){changed();return;}if(restoring){restoring=false;const resume=afterRestore;afterRestore=null;resume?.();return;}if(replaying){replaying=false;index=next;commit('pop');return;}const delta=next-index;if(!delta)return;capture();const to=win.location.pathname+win.location.search;let allowed=true;request(to,()=>{if(allowed){index=next;commit('pop');}else{const replay=()=>{replaying=true;win.history.go(delta);};if(restoring)afterRestore=replay;else replay();}});if(pending){allowed=false;restoring=true;win.history.go(-delta);}}
- const click=(event:MouseEvent)=>{const anchor=(event.target as Element).closest<HTMLAnchorElement>('a[href]');if(!anchor||event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||anchor.hasAttribute('download')||anchor.target&&anchor.target!=='_self')return;const url=new URL(anchor.href);if(url.origin!==win.location.origin||url.hash)return;event.preventDefault();anchor.closest('details')?.removeAttribute('open');push(url.pathname+url.search);};
+ const click=(event:MouseEvent)=>{const anchor=(event.target as Element).closest<HTMLAnchorElement>('a[href]');if(!anchor||event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||anchor.hasAttribute('download')||anchor.target&&anchor.target!=='_self')return;const url=new URL(anchor.href);if(url.origin!==win.location.origin||url.hash)return;event.preventDefault();anchor.closest('details')?.removeAttribute('open');push(url.pathname+url.search,{},anchor);};
  active=push;win.addEventListener('popstate',pop);win.document.addEventListener('click',click);
  return()=>{installed=false;navScroll=null;pendingScrollResetVisit=null;win.document.removeEventListener('focusin',focusInput,true);inputEvents.forEach(name=>win.document.removeEventListener(name,interacted,true));active=undefined;win.history.scrollRestoration=previousRestoration;stopRestore();win.removeEventListener('popstate',pop);win.document.removeEventListener('click',click);};
 }

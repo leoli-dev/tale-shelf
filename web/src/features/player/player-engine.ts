@@ -108,8 +108,20 @@ export class PlayerEngine {
   try{listening=listeningView(await this.api.request('/books/{id}/listening',{pathParams:{id:directory.id}}));}catch(e){if(!(e instanceof ApiError&&e.status===404))throw e;}
   if(!current())return null;const local=this.bookCheckpoints.get(directory.id);if(local&&(!listening||local.client_ts_ms>listening.client_ts_ms))listening={section_id:local.sectionId,rendition_id:local.renditionId,client_ts_ms:local.client_ts_ms};else if(listening)this.bookCheckpoints.set(directory.id,{sectionId:listening.section_id,renditionId:listening.rendition_id,client_ts_ms:listening.client_ts_ms});
   if(listening)this.minimumProgressTs.set(listening.rendition_id,Math.max(this.minimumProgressTs.get(listening.rendition_id)??0,listening.client_ts_ms));
-  const seen=new Map<string,SectionAudio>();const queue=sequence(directory).filter(s=>!this.forgottenSections.has(s.id)),at=queue.findIndex(s=>s.id===listening?.section_id);
-  const effective=async(index:number,resume:boolean)=>{if(!current())return null;const track=queue[index],v=audioView(await this.api.request('/sections/{id}/audio',{pathParams:{id:track.id}}));if(!current())return null;seen.set(track.id,v);return v.effective_rendition_id?{sectionId:track.id,renditionId:v.effective_rendition_id,resume}:null;};
+  // Only narrow the entry search. Playback still needs every section, including
+  // gaps. A newer checkpoint can refer to audio published after the directory.
+  const queue=directory.chapters.flatMap(c=>c.sections).filter(s=>
+   !this.forgottenSections.has(s.id)&&(s.audio?.rendition_count!==0||s.id===listening?.section_id));
+  const at=queue.findIndex(s=>s.id===listening?.section_id);
+  const seen=new Map<string,SectionAudio>();
+  const effective=async(index:number,resume:boolean)=>{
+   if(!current())return null;
+   const {id}=queue[index];
+   const v=seen.get(id)??audioView(await this.api.request('/sections/{id}/audio',{pathParams:{id}}));
+   if(!current())return null;
+   seen.set(id,v);
+   return v.effective_rendition_id?{sectionId:id,renditionId:v.effective_rendition_id,resume}:null;
+  };
   // Completion may redirect to the next section, so a candidate is not yet a final intent.
   if(at>=0&&listening){const candidate=await effective(at,true);if(candidate&&seen.get(listening.section_id)?.items.some(r=>r.id===listening!.rendition_id)){const progress=await this.progress(listening.rendition_id);if(!current())return null;if(!progress?.completed){onResolve?.(candidate);return candidate;}for(let i=at+1;i<queue.length;i++){const next=await effective(i,true);if(next){onResolve?.(next);return next;}}}}
   for(let i=0;i<queue.length;i++){const first=await effective(i,false);if(first){onResolve?.(first);return first;}}return null;
