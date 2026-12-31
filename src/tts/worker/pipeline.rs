@@ -83,7 +83,15 @@ impl Pipeline {
     pub fn water(&self, id: &str, done: i64, checked: i64, sending: bool) {
         if self.timings {
             let in_flight = done - checked + i64::from(sending);
-            eprintln!("TTS pipeline job={id} done={done} checked={checked} sending={sending} in_flight={in_flight}");
+            if let Some(valid_id) = crate::worker_ops::canonical_uuid(id) {
+                crate::worker_ops::log_raw(&format!(
+                    "TTS pipeline job={valid_id} done={done} checked={checked} sending={sending} in_flight={in_flight}"
+                ));
+            } else {
+                crate::worker_ops::log_raw(&format!(
+                    "TTS pipeline done={done} checked={checked} sending={sending} in_flight={in_flight}"
+                ));
+            }
         }
     }
 }
@@ -97,14 +105,24 @@ pub(super) struct Timer<'a> {
 }
 impl Drop for Timer<'_> {
     fn drop(&mut self) {
-        eprintln!(
-            "TTS pipeline job={} chunk={} attempt={} stage={} elapsed_ms={}",
-            self.id,
-            self.ordinal,
-            self.attempt,
-            self.name,
-            self.start.elapsed().as_millis()
-        );
+        if let Some(valid_id) = crate::worker_ops::canonical_uuid(self.id) {
+            crate::worker_ops::log_raw(&format!(
+                "TTS pipeline job={} chunk={} attempt={} stage={} elapsed_ms={}",
+                valid_id,
+                self.ordinal,
+                self.attempt,
+                self.name,
+                self.start.elapsed().as_millis()
+            ));
+        } else {
+            crate::worker_ops::log_raw(&format!(
+                "TTS pipeline chunk={} attempt={} stage={} elapsed_ms={}",
+                self.ordinal,
+                self.attempt,
+                self.name,
+                self.start.elapsed().as_millis()
+            ));
+        }
     }
 }
 
@@ -119,5 +137,19 @@ impl Worker {
         self.pipeline.double = double;
         self.pipeline.local_source = source;
         self.pipeline.measured = measured;
+    }
+
+    pub(crate) fn test_emit_pipeline_water(&self, id: &str) {
+        self.pipeline.water(id, 1, 0, true);
+    }
+
+    pub(crate) fn test_timer_drop_during_unwind(&self, id: &str) {
+        let mut pipeline = self.pipeline.clone();
+        pipeline.timings = true;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _timer = pipeline.stage(id, 0, 0, "stage_sync_hash");
+            panic!("synthetic unwind with active pipeline timer");
+        }));
+        assert!(result.is_err());
     }
 }

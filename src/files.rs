@@ -89,12 +89,25 @@ impl Files {
     // Acquire before the SQLite read snapshot. Readers and backup may coexist;
     // artifact publishers, recovery and physical deletion require exclusivity.
     pub(crate) async fn snapshot_guard(&self) -> io::Result<std::fs::File> {
+        self.snapshot_guard_until(&crate::worker_ops::Shutdown::never())
+            .await?
+            .ok_or_else(crate::worker_ops::shutdown_io_error)
+    }
+    pub(crate) async fn snapshot_guard_until(
+        &self,
+        shutdown: &crate::worker_ops::Shutdown,
+    ) -> io::Result<Option<std::fs::File>> {
+        if shutdown.is_triggered() {
+            return Ok(None);
+        }
         let lock = self.deletion_lock()?;
         loop {
             match FileExt::try_lock_shared(&lock) {
-                Ok(()) => return Ok(lock),
+                Ok(()) => return Ok(Some(lock)),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    if shutdown.sleep(std::time::Duration::from_millis(5)).await {
+                        return Ok(None);
+                    }
                 }
                 Err(e) => return Err(e),
             }
@@ -108,7 +121,13 @@ impl Files {
             Err(e) => Err(e),
         }
     }
-    async fn drain_guard(&self) -> io::Result<std::fs::File> {
+    async fn drain_guard_until(
+        &self,
+        shutdown: &crate::worker_ops::Shutdown,
+    ) -> io::Result<Option<std::fs::File>> {
+        if shutdown.is_triggered() {
+            return Ok(None);
+        }
         use std::os::unix::fs::OpenOptionsExt;
         let lock = std::fs::OpenOptions::new()
             .create(true)
@@ -122,9 +141,11 @@ impl Files {
         }
         loop {
             match lock.try_lock_exclusive() {
-                Ok(()) => return Ok(lock),
+                Ok(()) => return Ok(Some(lock)),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    tokio::time::sleep(std::time::Duration::from_millis(5)).await
+                    if shutdown.sleep(std::time::Duration::from_millis(5)).await {
+                        return Ok(None);
+                    }
                 }
                 Err(e) => return Err(e),
             }
@@ -342,7 +363,13 @@ impl Files {
             _lease: lease,
         })
     }
+    pub(crate) fn root_path(&self) -> &Path {
+        &self.root
+    }
     pub fn resolve(&self, rel: &str) -> io::Result<PathBuf> {
+        Self::resolve_in(&self.root, rel)
+    }
+    pub(crate) fn resolve_in(root: &Path, rel: &str) -> io::Result<PathBuf> {
         let path = Path::new(rel);
         if rel.is_empty()
             || rel.contains('\\')
@@ -352,7 +379,7 @@ impl Files {
         {
             return Err(io::Error::other("invalid media path"));
         }
-        let mut current = self.root.clone();
+        let mut current = root.to_path_buf();
         for component in path.components() {
             current.push(component);
             if current
@@ -405,22 +432,47 @@ impl Files {
     pub async fn drain_deletions(
         &self,
         pool: &SqlitePool,
-    ) -> Result<DrainReport, Box<dyn std::error::Error>> {
-        self.drain_with_sync(pool, |path| std::fs::File::open(path)?.sync_all())
+    ) -> Result<DrainReport, Box<dyn std::error::Error + Send + Sync>> {
+        self.drain_deletions_until(pool, &crate::worker_ops::Shutdown::never())
+            .await
+    }
+    pub(crate) async fn drain_deletions_until(
+        &self,
+        pool: &SqlitePool,
+        shutdown: &crate::worker_ops::Shutdown,
+    ) -> Result<DrainReport, Box<dyn std::error::Error + Send + Sync>> {
+        self.drain_with_sync_until(pool, |path| std::fs::File::open(path)?.sync_all(), shutdown)
             .await
     }
     pub(crate) async fn drain_with_sync<F>(
         &self,
         pool: &SqlitePool,
         sync: F,
-    ) -> Result<DrainReport, Box<dyn std::error::Error>>
+    ) -> Result<DrainReport, Box<dyn std::error::Error + Send + Sync>>
+    where
+        F: Fn(&Path) -> io::Result<()>,
+    {
+        self.drain_with_sync_until(pool, sync, &crate::worker_ops::Shutdown::never())
+            .await
+    }
+    pub(crate) async fn drain_with_sync_until<F>(
+        &self,
+        pool: &SqlitePool,
+        sync: F,
+        shutdown: &crate::worker_ops::Shutdown,
+    ) -> Result<DrainReport, Box<dyn std::error::Error + Send + Sync>>
     where
         F: Fn(&Path) -> io::Result<()>,
     {
         // Serialize drains before trying media exclusivity. Another drain must
         // retry retained failures; an owner/backup snapshot still defers us
         // immediately. Lock order: drain lease, media writer, SQLite writer.
-        let _drain = self.drain_guard().await?;
+        let Some(_drain) = self.drain_guard_until(shutdown).await? else {
+            return Ok(DrainReport::default());
+        };
+        if shutdown.is_triggered() {
+            return Ok(DrainReport::default());
+        }
         // Hold the SQLite writer transaction through selection, unlink and ack.
         let Some(_guard) = self.deletion_guard()? else {
             return Ok(DrainReport::default());
@@ -429,7 +481,11 @@ impl Files {
         let mut report = DrainReport::default();
         let mut after: Option<i64> = None;
         loop {
-            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let Some(mut tx) =
+                crate::worker_ops::begin_immediate_cancellable(pool, shutdown).await?
+            else {
+                break;
+            };
             let rows=sqlx::query("SELECT id,rel_path,removal_id FROM file_deletions WHERE retry_at_ms<=CAST(unixepoch('subsec')*1000 AS INTEGER) AND (? IS NULL OR id>?) ORDER BY id LIMIT 100").bind(after).bind(after).fetch_all(&mut *tx).await?;
             let count = rows.len();
             for row in rows {
@@ -586,7 +642,7 @@ pub(crate) mod test_support {
     pub(crate) async fn drain_until_empty(
         files: &Files,
         pool: &SqlitePool,
-    ) -> Result<DrainOutcome, Box<dyn std::error::Error>> {
+    ) -> Result<DrainOutcome, Box<dyn std::error::Error + Send + Sync>> {
         let mut total = DrainReport::default();
         for attempt in 1..=ATTEMPTS {
             let report = files.drain_deletions(pool).await?;

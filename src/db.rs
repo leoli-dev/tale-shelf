@@ -2,14 +2,30 @@ use fs2::FileExt;
 use sqlx::{
     migrate::Migrator,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
-    Row, SqlitePool,
+    Connection as _, Row, SqlitePool,
 };
 use std::{path::Path, time::Duration};
 pub(crate) static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(crate) fn sqlite_pool_options(max_connections: u32) -> SqlitePoolOptions {
+    // SQLx 0.8.6 中，若等写锁时取消，调用方未确认的 BEGIN 即使成功也会由 SQLite
+    // worker 就地回滚。after_release 返回 true 后，池还会在同一队列上 ping 才归还连接。
+    // 若已确认自定义 BEGIN IMMEDIATE，却在 lock_handle 处取消，则可能没有 Transaction
+    // 负责回滚。仅在事务深度非零时先 ping 等待普通 Transaction 析构排队的回滚，
+    // 再丢弃仍有未提交事务的连接。
+    SqlitePoolOptions::new()
+        .max_connections(max_connections)
+        .after_release(|conn, _| {
+            Box::pin(async move {
+                if conn.is_in_transaction() {
+                    conn.ping().await?;
+                }
+                Ok(!conn.is_in_transaction())
+            })
+        })
+}
 async fn connect(path: &Path, create: bool) -> Result<SqlitePool> {
-    Ok(SqlitePoolOptions::new()
-        .max_connections(4)
+    Ok(sqlite_pool_options(4)
         .connect_with(
             SqliteConnectOptions::new()
                 .filename(path)

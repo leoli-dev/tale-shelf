@@ -2,6 +2,10 @@
 mod routes;
 #[cfg(test)]
 mod tests;
+use crate::worker_ops::{
+    begin_immediate_cancellable, is_shutdown_error, is_transient_sqlite_lock, log_error, log_event,
+    shutdown_io_error, Shutdown, ShutdownInterrupted, WorkerOpError,
+};
 use fs2::FileExt;
 pub(crate) use routes::routes;
 use serde::{Deserialize, Serialize};
@@ -60,12 +64,93 @@ fn regular(path: &Path) -> Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     let f = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     if !f.metadata()?.is_file() {
-        return Err("expected a regular file".into());
+        return Err(WorkerOpError::ExpectedRegularFile.into());
     }
     Ok(f)
+}
+struct CancelReader<'a, R> {
+    inner: R,
+    shutdown: &'a Shutdown,
+    #[cfg(test)]
+    after_read_gate: Option<&'a Arc<crate::tts::worker::TestGate>>,
+    #[cfg(test)]
+    reads_after_shutdown: Option<&'a Arc<std::sync::atomic::AtomicUsize>>,
+}
+impl<'a, R> CancelReader<'a, R> {
+    fn new(inner: R, shutdown: &'a Shutdown) -> Self {
+        Self {
+            inner,
+            shutdown,
+            #[cfg(test)]
+            after_read_gate: None,
+            #[cfg(test)]
+            reads_after_shutdown: None,
+        }
+    }
+    #[cfg(test)]
+    fn with_hooks(
+        inner: R,
+        shutdown: &'a Shutdown,
+        after_read_gate: Option<&'a Arc<crate::tts::worker::TestGate>>,
+        reads_after_shutdown: Option<&'a Arc<std::sync::atomic::AtomicUsize>>,
+    ) -> Self {
+        Self {
+            inner,
+            shutdown,
+            after_read_gate,
+            reads_after_shutdown,
+        }
+    }
+}
+impl<R: Read> Read for CancelReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.shutdown.is_triggered() {
+            #[cfg(test)]
+            if let Some(counter) = self.reads_after_shutdown {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            return Err(shutdown_io_error());
+        }
+        let n = self.inner.read(buf)?;
+        #[cfg(test)]
+        if n > 0 {
+            if let Some(gate) = self.after_read_gate {
+                gate.pause_blocking();
+            }
+        }
+        Ok(n)
+    }
+}
+fn check_shutdown(shutdown: &Shutdown) -> Result<()> {
+    if shutdown.is_triggered() {
+        return Err(ShutdownInterrupted.into());
+    }
+    Ok(())
+}
+fn copy_cancellable(
+    input: &mut impl Read,
+    output: &mut impl Write,
+    shutdown: &Shutdown,
+    #[cfg(test)] during_copy: Option<&Arc<crate::tts::worker::TestGate>>,
+) -> Result<()> {
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        check_shutdown(shutdown)?;
+        let n = input.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        #[cfg(test)]
+        if let Some(gate) = during_copy {
+            gate.pause_blocking();
+        }
+        check_shutdown(shutdown)?;
+        output.write_all(&buf[..n])?;
+    }
+    Ok(())
 }
 fn digest(mut file: impl Read) -> Result<(u64, String)> {
     let mut hash = Sha256::new();
@@ -144,7 +229,7 @@ async fn references(pool: &SqlitePool) -> Result<BTreeSet<String>> {
     }
     for p in &refs {
         if !media_path(p) {
-            return Err("invalid snapshot media path".into());
+            return Err(WorkerOpError::InvalidSnapshotMediaPath.into());
         }
     }
     let mut refs: BTreeSet<_> = refs.into_iter().collect();
@@ -156,7 +241,7 @@ async fn references(pool: &SqlitePool) -> Result<BTreeSet<String>> {
             for suffix in crate::audio::alignment::SUFFIXES {
                 let artifact = format!("{path}{suffix}");
                 if !media_path(&artifact) {
-                    return Err("invalid snapshot artifact path".into());
+                    return Err(WorkerOpError::InvalidSnapshotArtifactPath.into());
                 }
                 refs.insert(artifact);
             }
@@ -217,16 +302,35 @@ fn owned_name(name: &str) -> bool {
 }
 pub(crate) fn archive_path(root: &Path, name: &str) -> Result<PathBuf> {
     if !owned_name(name) {
-        return Err("invalid backup filename".into());
+        return Err(WorkerOpError::InvalidBackupName.into());
     }
     Ok(root.join(name))
 }
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(crate) struct BackupHooks {
+    pub before_media_lock: Option<Arc<tokio::sync::Notify>>,
+    pub before_sqlite_lock: Option<Arc<tokio::sync::Notify>>,
+    pub before_claim: Option<Arc<crate::tts::worker::TestGate>>,
+    pub before_claim_commit: Option<Arc<crate::tts::worker::TestGate>>,
+    pub after_claim: Option<Arc<crate::tts::worker::TestGate>>,
+    pub during_copy: Option<Arc<crate::tts::worker::TestGate>>,
+    pub during_tar: Option<Arc<crate::tts::worker::TestGate>>,
+    pub tar_reads_after_shutdown: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    pub before_rename: Option<Arc<crate::tts::worker::TestGate>>,
+}
+#[allow(clippy::too_many_arguments)]
 async fn build(
     pool: &SqlitePool,
     media: &crate::files::Files,
     root: &Path,
     id: &str,
+    lease: &Arc<File>,
+    guard: &Arc<File>,
+    shutdown: &Shutdown,
+    #[cfg(test)] hooks: &BackupHooks,
 ) -> Result<()> {
+    check_shutdown(shutdown)?;
     let now = crate::auth::now_ms();
     let name = archive_name(id, now);
     // Persist ownership before any archive publication. Recovery never needs
@@ -236,19 +340,32 @@ async fn build(
         .bind(id)
         .execute(pool)
         .await?;
-    let scratch = Scratch(root.join("tmp").join(id));
-    fs::create_dir_all(&scratch.0)?;
+    check_shutdown(shutdown)?;
+    let scratch_path = root.join("tmp").join(id);
+    let create_path = scratch_path.clone();
+    let lease_for_mkdir = Arc::clone(lease);
+    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        let _lease = lease_for_mkdir;
+        fs::create_dir_all(&create_path)
+    })
+    .await??;
+    let scratch = Scratch(scratch_path);
+    check_shutdown(shutdown)?;
     let snapshot = scratch.0.join("app.sqlite");
     sqlx::query("VACUUM INTO ?")
-        .bind(snapshot.to_str().ok_or("invalid snapshot directory")?)
+        .bind(
+            snapshot
+                .to_str()
+                .ok_or(WorkerOpError::InvalidSnapshotPath)?,
+        )
         .execute(pool)
         .await?;
-    let snap = crate::db::open_checked(&snapshot)
-        .await
-        .map_err(|e| e.to_string())?;
+    check_shutdown(shutdown)?;
+    let snap = crate::db::open_checked(&snapshot).await?;
     let refs = references(&snap).await?;
     let mut validation = snap.begin().await?;
     for (path, text) in ready_artifacts(&snap).await? {
+        check_shutdown(shutdown)?;
         let rendition: String =
             sqlx::query_scalar("SELECT id FROM audio_renditions WHERE file_path=?")
                 .bind(&path)
@@ -256,9 +373,13 @@ async fn build(
                 .await?;
         crate::audio::alignment::load_in(&mut validation, media, &rendition, &path, &text)
             .await
-            .map_err(|_| {
-                format!(
-                    "snapshot file missing or unsafe: {path} (inconsistent alignment generation)"
+            .map_err(|err| {
+                WorkerOpError::snapshot_missing(
+                    format!(
+                        "snapshot file missing or unsafe: {path} (inconsistent alignment generation)"
+                    ),
+                    "alignment_inconsistent",
+                    err.as_ref(),
                 )
             })?;
     }
@@ -275,7 +396,7 @@ async fn build(
             .fetch_all(&snap)
             .await?,
     );
-    let mut manifest = Manifest {
+    let manifest = Manifest {
         format: FORMAT.into(),
         created_at_ms: now,
         app_version: env!("CARGO_PKG_VERSION").into(),
@@ -286,103 +407,256 @@ async fn build(
         files: Vec::new(),
     };
     snap.close().await;
-    // Hash the same copied bytes that enter the archive. Immutable publication
-    // paths and the deletion guard preserve files referenced by the snapshot.
-    for rel in
-        std::iter::once("app.sqlite".to_string()).chain(refs.iter().map(|s| format!("media/{s}")))
-    {
-        let source = if rel == "app.sqlite" {
-            snapshot.clone()
-        } else {
-            media.resolve(rel.strip_prefix("media/").unwrap())?
-        };
-        let target = scratch.0.join("payload").join(&rel);
-        fs::create_dir_all(target.parent().unwrap())?;
-        let mut input =
-            regular(&source).map_err(|_| format!("snapshot file missing or unsafe: {rel}"))?;
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&target)?;
-        std::io::copy(&mut input, &mut output)?;
-        output.sync_all()?;
-        let (byte_size, sha256) = digest(regular(&target)?)?;
-        if let Some(expected) = rel.strip_prefix("media/").and_then(|p| sizes.get(p)) {
-            if byte_size != *expected as u64 {
-                return Err(
-                    format!("snapshot file missing or unsafe: {rel} (size mismatch)").into(),
-                );
+    check_shutdown(shutdown)?;
+    // Move heavy file copy, hashing, tar assembly, sidecar and atomic rename
+    // onto a pure blocking thread that never touches the Tokio runtime, while
+    // keeping both the exclusive backup lease and media snapshot lock alive.
+    let media_root = media.root_path().to_path_buf();
+    let root_owned = root.to_path_buf();
+    let name_for_block = name.clone();
+    let lease_for_block = Arc::clone(lease);
+    let guard_for_block = Arc::clone(guard);
+    let shutdown_for_block = shutdown.clone();
+    #[cfg(test)]
+    let during_copy = hooks.during_copy.clone();
+    #[cfg(test)]
+    let during_tar = hooks.during_tar.clone();
+    #[cfg(test)]
+    let tar_reads_after_shutdown = hooks.tar_reads_after_shutdown.clone();
+    #[cfg(test)]
+    let before_rename = hooks.before_rename.clone();
+    let (size, sha) = tokio::task::spawn_blocking(move || -> Result<(u64, String)> {
+        let _lease = lease_for_block;
+        let _guard = guard_for_block;
+        let scratch = scratch;
+        let mut manifest = manifest;
+        // Hash the same copied bytes that enter the archive. Immutable publication
+        // paths and the deletion guard preserve files referenced by the snapshot.
+        for rel in std::iter::once("app.sqlite".to_string())
+            .chain(refs.iter().map(|s| format!("media/{s}")))
+        {
+            check_shutdown(&shutdown_for_block)?;
+            let source = if rel == "app.sqlite" {
+                snapshot.clone()
+            } else {
+                crate::files::Files::resolve_in(&media_root, rel.strip_prefix("media/").unwrap())?
+            };
+            let target = scratch.0.join("payload").join(&rel);
+            fs::create_dir_all(target.parent().unwrap())?;
+            let mut input = regular(&source).map_err(|err| {
+                WorkerOpError::snapshot_missing(
+                    format!("snapshot file missing or unsafe: {rel}"),
+                    "file_unavailable",
+                    err.as_ref(),
+                )
+            })?;
+            let mut output = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)?;
+            copy_cancellable(
+                &mut input,
+                &mut output,
+                &shutdown_for_block,
+                #[cfg(test)]
+                during_copy.as_ref(),
+            )?;
+            output.sync_all()?;
+            let (byte_size, sha256) =
+                digest(CancelReader::new(regular(&target)?, &shutdown_for_block))?;
+            if let Some(expected) = rel.strip_prefix("media/").and_then(|p| sizes.get(p)) {
+                if byte_size != *expected as u64 {
+                    return Err(WorkerOpError::SnapshotMissing {
+                        user_message: format!(
+                            "snapshot file missing or unsafe: {rel} (size mismatch)"
+                        ),
+                        detail: "size_mismatch",
+                        io_kind: None,
+                        errno: None,
+                    }
+                    .into());
+                }
             }
+            manifest.files.push(Entry {
+                rel_path: rel,
+                byte_size,
+                sha256,
+            });
         }
-        manifest.files.push(Entry {
-            rel_path: rel,
-            byte_size,
-            sha256,
-        });
-    }
-    let temp = scratch.0.join("archive.tar");
-    let mut tar = tar::Builder::new(File::create(&temp)?);
-    let bytes = serde_json::to_vec(&manifest)?;
-    if bytes.len() > MANIFEST_LIMIT {
-        return Err("backup manifest exceeds 16 MiB".into());
-    }
-    let mut h = tar::Header::new_gnu();
-    h.set_size(bytes.len() as u64);
-    h.set_mode(0o600);
-    h.set_cksum();
-    tar.append_data(&mut h, "manifest.json", bytes.as_slice())?;
-    for entry in &manifest.files {
-        tar.append_path_with_name(
-            scratch.0.join("payload").join(&entry.rel_path),
-            &entry.rel_path,
+        check_shutdown(&shutdown_for_block)?;
+        let temp = scratch.0.join("archive.tar");
+        let mut tar = tar::Builder::new(File::create(&temp)?);
+        let bytes = serde_json::to_vec(&manifest)?;
+        if bytes.len() > MANIFEST_LIMIT {
+            return Err(WorkerOpError::ManifestTooLarge.into());
+        }
+        let mut h = tar::Header::new_gnu();
+        h.set_size(bytes.len() as u64);
+        h.set_mode(0o600);
+        h.set_cksum();
+        tar.append_data(&mut h, "manifest.json", bytes.as_slice())?;
+        for entry in &manifest.files {
+            check_shutdown(&shutdown_for_block)?;
+            let payload_path = scratch.0.join("payload").join(&entry.rel_path);
+            let file = regular(&payload_path)?;
+            let mut h = tar::Header::new_gnu();
+            h.set_size(entry.byte_size);
+            h.set_mode(0o600);
+            h.set_cksum();
+            #[cfg(test)]
+            let reader = CancelReader::with_hooks(
+                file,
+                &shutdown_for_block,
+                during_tar.as_ref(),
+                tar_reads_after_shutdown.as_ref(),
+            );
+            #[cfg(not(test))]
+            let reader = CancelReader::new(file, &shutdown_for_block);
+            tar.append_data(&mut h, &entry.rel_path, reader)?;
+        }
+        let output = tar.into_inner()?;
+        output.sync_all()?;
+        drop(output);
+        let (size, sha) = digest(CancelReader::new(regular(&temp)?, &shutdown_for_block))?;
+        let sha_temp = scratch.0.join("archive.sha256");
+        let mut sidecar = File::create(&sha_temp)?;
+        writeln!(sidecar, "{sha}  {name_for_block}")?;
+        sidecar.sync_all()?;
+        #[cfg(test)]
+        if let Some(gate) = &before_rename {
+            gate.pause_blocking();
+        }
+        check_shutdown(&shutdown_for_block)?;
+        fs::rename(&temp, root_owned.join(&name_for_block))?;
+        fs::rename(
+            sha_temp,
+            root_owned.join(format!("{name_for_block}.sha256")),
         )?;
-    }
-    let output = tar.into_inner()?;
-    output.sync_all()?;
-    drop(output);
-    let (size, sha) = digest(regular(&temp)?)?;
-    let sha_temp = scratch.0.join("archive.sha256");
-    let mut sidecar = File::create(&sha_temp)?;
-    writeln!(sidecar, "{sha}  {name}")?;
-    sidecar.sync_all()?;
-    fs::rename(&temp, root.join(&name))?;
-    fs::rename(sha_temp, root.join(format!("{name}.sha256")))?;
-    sync_dir(root)?;
+        sync_dir(&root_owned)?;
+        Ok((size, sha))
+    })
+    .await??;
     sqlx::query("UPDATE backups SET status='ready',file_name=?,byte_size=?,sha256=?,finished_at_ms=?,error_message=NULL WHERE id=? AND status='running'").bind(name).bind(size as i64).bind(sha).bind(crate::auth::now_ms()).bind(id).execute(pool).await?;
     Ok(())
 }
 /// 文件系统租约不按时间过期，防止暂停的进程在租约转交后继续写入。崩溃会释放租约，
 /// 恢复时将中断记录标为失败，只删除已知的临时目录。
+#[cfg(test)]
 pub(crate) async fn tick(
     pool: &SqlitePool,
     media: &crate::files::Files,
     root: &Path,
 ) -> Result<()> {
+    tick_with_shutdown(pool, media, root, &Shutdown::never()).await
+}
+pub(crate) async fn tick_with_shutdown(
+    pool: &SqlitePool,
+    media: &crate::files::Files,
+    root: &Path,
+    shutdown: &Shutdown,
+) -> Result<()> {
+    #[cfg(test)]
+    {
+        tick_with_hooks(pool, media, root, shutdown, &BackupHooks::default()).await
+    }
+    #[cfg(not(test))]
+    {
+        tick_impl(pool, media, root, shutdown).await
+    }
+}
+#[cfg(test)]
+pub(crate) async fn tick_with_hooks(
+    pool: &SqlitePool,
+    media: &crate::files::Files,
+    root: &Path,
+    shutdown: &Shutdown,
+    hooks: &BackupHooks,
+) -> Result<()> {
+    tick_impl(pool, media, root, shutdown, hooks).await
+}
+async fn tick_impl(
+    pool: &SqlitePool,
+    media: &crate::files::Files,
+    root: &Path,
+    shutdown: &Shutdown,
+    #[cfg(test)] hooks: &BackupHooks,
+) -> Result<()> {
+    if shutdown.is_triggered() {
+        return Ok(());
+    }
     // The stable media directory lease is independent of archive setup. A
     // broken archive volume must not strand requests, or fence a live builder.
-    let _lease = match media.backup_worker_guard() {
-        Ok(Some(lock)) => lock,
+    let lease = match media.backup_worker_guard() {
+        Ok(Some(lock)) => Arc::new(lock),
         Ok(None) => return Ok(()),
         Err(e) => {
-            fail_active(pool, false).await?;
+            if let Err(fail_err) = fail_active(pool, false).await {
+                log_error("backup_fail_active", None, fail_err.as_ref());
+            }
             return Err(e.into());
         }
     };
-    let result = tick_owned(pool, media, root).await;
-    if result.is_err() {
-        fail_active(pool, true).await?;
+    let result = tick_owned(
+        pool,
+        media,
+        root,
+        &lease,
+        shutdown,
+        #[cfg(test)]
+        hooks,
+    )
+    .await;
+    if let Err(err) = result {
+        if is_shutdown_error(err.as_ref()) {
+            return Ok(());
+        }
+        // Transient SQLITE_BUSY / SQLITE_LOCKED / pool contention must defer
+        // rather than failing queued backups that never started.
+        if !is_transient_sqlite_lock(err.as_ref()) {
+            if let Err(fail_err) = fail_active(pool, true).await {
+                log_error("backup_fail_active", None, fail_err.as_ref());
+            }
+        }
+        return Err(err);
     }
-    result
+    Ok(())
 }
 async fn fail_active(pool: &SqlitePool, owns_lease: bool) -> Result<()> {
     sqlx::query("UPDATE backups SET status='failed',error_message='备份初始化失败，请检查磁盘权限、空间与服务日志后重试',finished_at_ms=? WHERE status='queued' OR (status='running' AND ?)")
         .bind(crate::auth::now_ms()).bind(owns_lease).execute(pool).await?;
     Ok(())
 }
-async fn tick_owned(pool: &SqlitePool, media: &crate::files::Files, root: &Path) -> Result<()> {
-    fs::create_dir_all(root)?;
-    let guard = media.snapshot_guard().await?;
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+async fn tick_owned(
+    pool: &SqlitePool,
+    media: &crate::files::Files,
+    root: &Path,
+    lease: &Arc<File>,
+    shutdown: &Shutdown,
+    #[cfg(test)] hooks: &BackupHooks,
+) -> Result<()> {
+    check_shutdown(shutdown)?;
+    let root_create = root.to_path_buf();
+    let lease_for_dir = Arc::clone(lease);
+    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        let _lease = lease_for_dir;
+        fs::create_dir_all(&root_create)
+    })
+    .await??;
+    #[cfg(test)]
+    if let Some(notify) = &hooks.before_media_lock {
+        notify.notify_one();
+    }
+    let Some(guard) = media.snapshot_guard_until(shutdown).await? else {
+        return Ok(());
+    };
+    let guard = Arc::new(guard);
+    #[cfg(test)]
+    if let Some(notify) = &hooks.before_sqlite_lock {
+        notify.notify_one();
+    }
+    let Some(mut tx) = begin_immediate_cancellable(pool, shutdown).await? else {
+        return Ok(());
+    };
     // Upgrade old histories once. Acknowledged ownership must not be recreated
     // by retained rows on every tick. Include ready rows interrupted after publish.
     let backfill = sqlx::query("INSERT INTO system_settings VALUES('backup_scratch_ownership_v1','true') ON CONFLICT(key) DO NOTHING").execute(&mut *tx).await?.rows_affected() != 0;
@@ -396,21 +670,60 @@ async fn tick_owned(pool: &SqlitePool, media: &crate::files::Files, root: &Path)
         enqueue_scratch_delete(&mut tx, &id).await?;
     }
     sqlx::query("UPDATE backups SET status='failed',error_message='备份中断，请重新备份',finished_at_ms=? WHERE status='running'").bind(crate::auth::now_ms()).execute(&mut *tx).await?;
-    let next: Option<String> = sqlx::query_scalar("UPDATE backups SET status='running' WHERE id=(SELECT id FROM backups WHERE status='queued' ORDER BY created_at_ms,id LIMIT 1) RETURNING id").fetch_optional(&mut *tx).await?;
+    #[cfg(test)]
+    if let Some(gate) = &hooks.before_claim {
+        gate.pause_async().await;
+    }
+    let next: Option<String> = if shutdown.is_triggered() {
+        None
+    } else {
+        sqlx::query_scalar("UPDATE backups SET status='running' WHERE id=(SELECT id FROM backups WHERE status='queued' ORDER BY created_at_ms,id LIMIT 1) RETURNING id").fetch_optional(&mut *tx).await?
+    };
     if let Some(id) = &next {
         // Commit ownership with the claim, before build can create tmp/<id>.
         enqueue_scratch_delete(&mut tx, id).await?;
     }
+    #[cfg(test)]
+    if next.is_some() {
+        if let Some(gate) = &hooks.before_claim_commit {
+            gate.pause_async().await;
+        }
+    }
+    if shutdown.is_triggered() {
+        tx.rollback().await?;
+        return Ok(());
+    }
     tx.commit().await?;
-    drain_scratch_deletions(pool, root).await?;
+    #[cfg(test)]
+    if next.is_some() {
+        if let Some(gate) = &hooks.after_claim {
+            gate.pause_async().await;
+        }
+    }
+    drain_scratch_deletions(pool, root, lease, shutdown).await?;
     if let Some(id) = next {
-        if let Err(e) = build(pool, media, root, &id).await {
-            eprintln!("backup {id} failed: {e}");
+        if let Err(e) = build(
+            pool,
+            media,
+            root,
+            &id,
+            lease,
+            &guard,
+            shutdown,
+            #[cfg(test)]
+            hooks,
+        )
+        .await
+        {
+            if is_shutdown_error(e.as_ref()) {
+                log_event("backup_build", Some(&id), "shutdown");
+                return Ok(());
+            }
+            log_error("backup_build", Some(&id), e.as_ref());
             // Store actionable paths for missing media, never database contents.
-            let message = if e.to_string().starts_with("snapshot file missing") {
-                e.to_string()
-            } else {
-                "备份失败，请检查磁盘空间与服务日志后重试".into()
+            let message = match e.downcast_ref::<WorkerOpError>() {
+                Some(WorkerOpError::SnapshotMissing { user_message, .. }) => user_message.clone(),
+                _ => "备份失败，请检查磁盘空间与服务日志后重试".into(),
             };
             sqlx::query(
                 "UPDATE backups SET status='failed',error_message=?,finished_at_ms=? WHERE id=?",
@@ -423,8 +736,13 @@ async fn tick_owned(pool: &SqlitePool, media: &crate::files::Files, root: &Path)
         }
     }
     drop(guard);
-    retain(pool, root).await?;
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if shutdown.is_triggered() {
+        return Ok(());
+    }
+    retain(pool, root, Some(lease), shutdown).await?;
+    let Some(mut tx) = begin_immediate_cancellable(pool, shutdown).await? else {
+        return Ok(());
+    };
     let failed: Vec<String> = sqlx::query_scalar(
         "SELECT file_name FROM backups WHERE status='failed' AND file_name IS NOT NULL AND NOT EXISTS (SELECT 1 FROM system_settings,json_each(value_json) WHERE system_settings.key='backup_delete_queue' AND value=backups.file_name) ORDER BY created_at_ms,id LIMIT 100",
     )
@@ -434,12 +752,12 @@ async fn tick_owned(pool: &SqlitePool, media: &crate::files::Files, root: &Path)
         enqueue_delete(&mut tx, &name).await?;
     }
     tx.commit().await?;
-    drain_archive_deletions(pool, root).await?;
+    drain_archive_deletions(pool, root, Some(lease), shutdown).await?;
     Ok(())
 }
 pub(crate) async fn enqueue_delete(tx: &mut sqlx::SqliteConnection, name: &str) -> Result<()> {
     if !owned_name(name) {
-        return Err("invalid backup deletion path".into());
+        return Err(WorkerOpError::InvalidBackupName.into());
     }
     sqlx::query("UPDATE system_settings SET value_json=json_insert(value_json,'$[#]',?) WHERE key='backup_delete_queue' AND NOT EXISTS(SELECT 1 FROM json_each(value_json) WHERE value=?)").bind(name).bind(name).execute(tx).await?;
     Ok(())
@@ -452,7 +770,7 @@ pub(crate) async fn enqueue_scratch_delete(
     id: &str,
 ) -> Result<()> {
     if !scratch_id(id) {
-        return Err("invalid backup scratch identity".into());
+        return Err(WorkerOpError::InvalidScratchId.into());
     }
     // Additive runtime setting: old databases need no schema/history change.
     // Ownership is independent of history rows and survives their deletion.
@@ -460,27 +778,42 @@ pub(crate) async fn enqueue_scratch_delete(
     sqlx::query("UPDATE system_settings SET value_json=json_insert(value_json,'$[#]',?) WHERE key='backup_scratch_delete_queue' AND NOT EXISTS(SELECT 1 FROM json_each(value_json) WHERE value=?)").bind(id).bind(id).execute(tx).await?;
     Ok(())
 }
-async fn drain_scratch_deletions(pool: &SqlitePool, root: &Path) -> Result<()> {
+async fn drain_scratch_deletions(
+    pool: &SqlitePool,
+    root: &Path,
+    lease: &Arc<File>,
+    shutdown: &Shutdown,
+) -> Result<()> {
     // Caller holds the exclusive worker lease. Never sweep unknown UUIDs.
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let Some(mut tx) = begin_immediate_cancellable(pool, shutdown).await? else {
+        return Ok(());
+    };
     let ids = cleanup_batch(&mut tx, "backup_scratch_delete_queue").await?;
     for id in ids {
-        if !scratch_id(&id) {
-            return Err("invalid backup scratch identity".into());
+        if shutdown.is_triggered() {
+            break;
         }
-        let tmp = root.join("tmp");
-        let cleanup: Result<()> = (|| {
-            match fs::remove_dir_all(tmp.join(&id)) {
+        if !scratch_id(&id) {
+            return Err(WorkerOpError::InvalidScratchId.into());
+        }
+        let root_owned = root.to_path_buf();
+        let id_owned = id.clone();
+        let lease_for_rm = Arc::clone(lease);
+        let cleanup: Result<()> = tokio::task::spawn_blocking(move || -> Result<()> {
+            let _lease = lease_for_rm;
+            let tmp = root_owned.join("tmp");
+            match fs::remove_dir_all(tmp.join(&id_owned)) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e.into()),
             }
             // A missing tmp directory also needs no recreation for cleanup.
-            sync_dir(if tmp.exists() { &tmp } else { root })
-        })();
+            sync_dir(if tmp.exists() { &tmp } else { &root_owned })
+        })
+        .await?;
         let retry = cleanup.is_err();
         if let Err(e) = cleanup {
-            eprintln!("backup scratch cleanup deferred for {id}: {e}");
+            log_error("backup_scratch_cleanup", Some(&id), e.as_ref());
         }
         finish_cleanup_attempt(&mut tx, "backup_scratch_delete_queue", &id, retry).await?;
     }
@@ -513,18 +846,35 @@ async fn finish_cleanup_attempt(
     }
     Ok(())
 }
-async fn drain_archive_deletions(pool: &SqlitePool, root: &Path) -> Result<()> {
+async fn drain_archive_deletions(
+    pool: &SqlitePool,
+    root: &Path,
+    lease: Option<&Arc<File>>,
+    shutdown: &Shutdown,
+) -> Result<()> {
     // Durable tombstones survive a crash between logical deletion and unlink.
     // Bound each pass and acknowledge only after both names and the directory
     // entry are durable. Preserve unknown archives on a reused backup volume.
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let Some(mut tx) = begin_immediate_cancellable(pool, shutdown).await? else {
+        return Ok(());
+    };
     let names = cleanup_batch(&mut tx, "backup_delete_queue").await?;
     for name in names {
-        let cleanup = remove_files(root, &name);
+        if shutdown.is_triggered() {
+            break;
+        }
+        let root_owned = root.to_path_buf();
+        let name_owned = name.clone();
+        let lease_for_rm = lease.map(Arc::clone);
+        let cleanup: Result<()> = tokio::task::spawn_blocking(move || -> Result<()> {
+            let _lease = lease_for_rm;
+            remove_files(&root_owned, &name_owned)
+        })
+        .await?;
         let retry = cleanup.is_err();
         finish_cleanup_attempt(&mut tx, "backup_delete_queue", &name, retry).await?;
         if let Err(e) = cleanup {
-            eprintln!("backup archive cleanup deferred: {e}");
+            log_error("backup_archive_cleanup", None, e.as_ref());
             continue;
         }
         sqlx::query("UPDATE backups SET file_name=NULL,byte_size=NULL,sha256=NULL WHERE status='failed' AND file_name=?").bind(name).execute(&mut *tx).await?;
@@ -532,8 +882,15 @@ async fn drain_archive_deletions(pool: &SqlitePool, root: &Path) -> Result<()> {
     tx.commit().await?;
     Ok(())
 }
-pub(crate) async fn retain(pool: &SqlitePool, root: &Path) -> Result<()> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+async fn retain(
+    pool: &SqlitePool,
+    root: &Path,
+    lease: Option<&Arc<File>>,
+    shutdown: &Shutdown,
+) -> Result<()> {
+    let Some(mut tx) = begin_immediate_cancellable(pool, shutdown).await? else {
+        return Ok(());
+    };
     let keep: i64 = sqlx::query_scalar(
         "SELECT CAST(value_json AS INTEGER) FROM system_settings WHERE key='backup_keep_count'",
     )
@@ -551,7 +908,7 @@ pub(crate) async fn retain(pool: &SqlitePool, root: &Path) -> Result<()> {
     // Publish logical deletion before unlink. A crash or failed unlink leaves
     // an unreachable orphan that the next pass retries, never a ready record
     // whose archive was removed by an uncommitted transaction.
-    drain_archive_deletions(pool, root).await?;
+    drain_archive_deletions(pool, root, lease, shutdown).await?;
     Ok(())
 }
 pub(crate) fn remove_files(root: &Path, name: &str) -> Result<()> {
@@ -565,17 +922,68 @@ pub(crate) fn remove_files(root: &Path, name: &str) -> Result<()> {
     }
     sync_dir(root)
 }
-pub(crate) async fn run(pool: SqlitePool, media: Arc<crate::files::Files>) {
+pub(crate) async fn run(
+    pool: SqlitePool,
+    media: Arc<crate::files::Files>,
+    backup_root: PathBuf,
+    shutdown: Shutdown,
+) {
+    #[cfg(test)]
+    {
+        run_with_hooks(
+            pool,
+            media,
+            backup_root,
+            shutdown,
+            BackupHooks::default(),
+            None,
+        )
+        .await;
+    }
+    #[cfg(not(test))]
+    {
+        run_impl(pool, media, backup_root, shutdown).await;
+    }
+}
+#[cfg(test)]
+pub(crate) async fn run_with_hooks(
+    pool: SqlitePool,
+    media: Arc<crate::files::Files>,
+    backup_root: PathBuf,
+    shutdown: Shutdown,
+    hooks: BackupHooks,
+    on_tick_done: Option<Arc<tokio::sync::Notify>>,
+) {
+    run_impl(pool, media, backup_root, shutdown, &hooks, on_tick_done).await;
+}
+async fn run_impl(
+    pool: SqlitePool,
+    media: Arc<crate::files::Files>,
+    backup_root: PathBuf,
+    shutdown: Shutdown,
+    #[cfg(test)] hooks: &BackupHooks,
+    #[cfg(test)] on_tick_done: Option<Arc<tokio::sync::Notify>>,
+) {
     loop {
-        let p = pool.clone();
-        let m = media.clone();
-        let runtime = tokio::runtime::Handle::current();
-        let result =
-            tokio::task::spawn_blocking(move || runtime.block_on(tick(&p, &m, &root()))).await;
-        if !matches!(result, Ok(Ok(()))) {
-            eprintln!("backup maintenance failed: {result:?}");
+        if shutdown.is_triggered() {
+            break;
         }
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        #[cfg(test)]
+        let tick_result = tick_with_hooks(&pool, &media, &backup_root, &shutdown, hooks).await;
+        #[cfg(not(test))]
+        let tick_result = tick_with_shutdown(&pool, &media, &backup_root, &shutdown).await;
+        if let Err(err) = tick_result {
+            if !is_shutdown_error(err.as_ref()) {
+                log_error("backup_maintenance", None, err.as_ref());
+            }
+        }
+        #[cfg(test)]
+        if let Some(notify) = &on_tick_done {
+            notify.notify_one();
+        }
+        if shutdown.sleep(std::time::Duration::from_secs(2)).await {
+            break;
+        }
     }
 }
 fn empty(path: &Path) -> Result<()> {
@@ -662,6 +1070,33 @@ pub(crate) async fn restore(archive: &Path, state: &Path, media: &Path) -> Resul
         Ok(())
     })
     .await
+}
+/// Offline restore CLI keeps its historical fixed messages for these validation
+/// failures; worker diagnostics continue to use typed summaries.
+pub(crate) fn restore_cli_error(
+    err: Box<dyn std::error::Error + Send + Sync>,
+) -> Box<dyn std::error::Error> {
+    fn fixed_message(err: &(dyn std::error::Error + 'static)) -> Option<&'static str> {
+        let mut current = Some(err);
+        while let Some(e) = current {
+            match e.downcast_ref::<WorkerOpError>() {
+                Some(WorkerOpError::ExpectedRegularFile) => return Some("expected a regular file"),
+                Some(WorkerOpError::InvalidSnapshotMediaPath) => {
+                    return Some("invalid snapshot media path")
+                }
+                Some(WorkerOpError::InvalidSnapshotArtifactPath) => {
+                    return Some("invalid snapshot artifact path")
+                }
+                _ => {}
+            }
+            current = e.source();
+        }
+        None
+    }
+    match fixed_message(err.as_ref()) {
+        Some(message) => message.into(),
+        None => err,
+    }
 }
 async fn restore_with_finalizer(
     archive: &Path,

@@ -382,6 +382,35 @@ async fn restore_rejects_nonempty_and_bad_hash() {
         .contains("SHA-256"));
     assert!(fs::read_dir(&state).unwrap().next().is_none());
 }
+#[test]
+fn restore_cli_preserves_fixed_validation_messages_and_sanitized_classification() {
+    for (err, expected) in [
+        (
+            WorkerOpError::ExpectedRegularFile,
+            "expected a regular file",
+        ),
+        (
+            WorkerOpError::InvalidSnapshotMediaPath,
+            "invalid snapshot media path",
+        ),
+        (
+            WorkerOpError::InvalidSnapshotArtifactPath,
+            "invalid snapshot artifact path",
+        ),
+    ] {
+        let boxed: Box<dyn std::error::Error + Send + Sync> = err.into();
+        let cli = restore_cli_error(boxed);
+        assert_eq!(format!("{cli:?}"), format!("{expected:?}"));
+    }
+    assert_eq!(
+        crate::worker_ops::classify_error(&WorkerOpError::ExpectedRegularFile).kind,
+        "expected_regular_file"
+    );
+    let media = crate::worker_ops::classify_error(&WorkerOpError::InvalidSnapshotMediaPath);
+    let artifact = crate::worker_ops::classify_error(&WorkerOpError::InvalidSnapshotArtifactPath);
+    assert_eq!(media.kind, "invalid_snapshot_path");
+    assert_eq!(media, artifact);
+}
 #[tokio::test]
 async fn restore_roundtrip() {
     let dir = tempfile::tempdir().unwrap();
@@ -1566,4 +1595,761 @@ async fn appearance_restore_preserves_absence_and_rolls_back_version() {
         .unwrap();
         assert_eq!(value.as_deref(), (version == 1).then_some(orbit));
     }
+}
+
+struct ReleaseGateOnDrop(Arc<crate::tts::worker::TestGate>);
+impl Drop for ReleaseGateOnDrop {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn backup_shutdown_while_waiting_media_lock_exits_fast_and_preserves_queued() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("app.sqlite");
+    crate::db::migrate(&db).await.unwrap();
+    let pool = crate::db::open_checked(&db).await.unwrap();
+    let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
+    seed(&pool, &media).await;
+    let root = dir.path().join("backups");
+    let id = queue(&pool).await;
+
+    // Hold exclusive .backup-media.lock to keep snapshot_guard waiting.
+    let blocker = media.deletion_guard().unwrap().unwrap();
+    let before_media_lock = Arc::new(tokio::sync::Notify::new());
+    let hooks = BackupHooks {
+        before_media_lock: Some(before_media_lock.clone()),
+        ..Default::default()
+    };
+    let (controller, shutdown) = crate::worker_ops::Shutdown::channel();
+    let task = tokio::spawn(run_with_hooks(
+        pool.clone(),
+        media.clone(),
+        root.clone(),
+        shutdown,
+        hooks,
+        None,
+    ));
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        before_media_lock.notified(),
+    )
+    .await
+    .expect("backup run should enter snapshot_guard lock wait");
+    let started = std::time::Instant::now();
+    controller.trigger();
+    tokio::time::timeout(std::time::Duration::from_secs(2), task)
+        .await
+        .expect("backup run should stop promptly while waiting on media lock")
+        .unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_millis(500));
+
+    let row = sqlx::query("SELECT status,error_message FROM backups WHERE id=?")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(row.get::<&str, _>("status"), "queued");
+    assert!(row.get::<Option<String>, _>("error_message").is_none());
+
+    drop(blocker);
+    tick(&pool, &media, &root).await.unwrap();
+    let status: String = sqlx::query_scalar("SELECT status FROM backups WHERE id=?")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "ready");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn backup_shutdown_while_waiting_sqlite_lock_exits_fast_and_preserves_queued() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("app.sqlite");
+    crate::db::migrate(&db).await.unwrap();
+    let pool = crate::db::open_checked(&db).await.unwrap();
+    let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
+    seed(&pool, &media).await;
+    let root = dir.path().join("backups");
+    let id = queue(&pool).await;
+
+    // Hold SQLite BEGIN IMMEDIATE on an independent connection.
+    let locker_pool = crate::db::sqlite_pool_options(1)
+        .connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&db)
+                .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+                .busy_timeout(std::time::Duration::from_secs(5)),
+        )
+        .await
+        .unwrap();
+    let locker_tx = locker_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+
+    let before_sqlite_lock = Arc::new(tokio::sync::Notify::new());
+    let hooks = BackupHooks {
+        before_sqlite_lock: Some(before_sqlite_lock.clone()),
+        ..Default::default()
+    };
+    let (controller, shutdown) = crate::worker_ops::Shutdown::channel();
+    let p = pool.clone();
+    let m = media.clone();
+    let r = root.clone();
+    let task = tokio::spawn(async move { tick_with_hooks(&p, &m, &r, &shutdown, &hooks).await });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        before_sqlite_lock.notified(),
+    )
+    .await
+    .expect("backup tick should enter SQLite lock wait");
+    let started = std::time::Instant::now();
+    controller.trigger();
+    let res = tokio::time::timeout(std::time::Duration::from_secs(2), task)
+        .await
+        .expect("backup tick should exit promptly while waiting on SQLite lock")
+        .unwrap();
+    assert!(
+        res.is_ok(),
+        "shutdown during SQLite lock wait must be clean"
+    );
+    assert!(started.elapsed() < std::time::Duration::from_millis(500));
+
+    locker_tx.rollback().await.unwrap();
+    locker_pool.close().await;
+
+    let row = sqlx::query("SELECT status,error_message FROM backups WHERE id=?")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(row.get::<&str, _>("status"), "queued");
+    assert!(row.get::<Option<String>, _>("error_message").is_none());
+
+    tick(&pool, &media, &root).await.unwrap();
+    let status: String = sqlx::query_scalar("SELECT status FROM backups WHERE id=?")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "ready");
+}
+
+#[test]
+fn backup_transient_sqlite_busy_defers_without_failing_queued() {
+    // Run in an isolated child process so we verify real stderr output from
+    // `backup::run` without cross-test interference from global log sinks.
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "backup::tests::backup_transient_sqlite_busy_subprocess_helper",
+            "--ignored",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "busy subprocess helper failed: stdout={stdout}\nstderr={stderr}"
+    );
+    assert!(
+        stderr.lines().any(|l| l.contains("worker_error")
+            && l.contains("op=backup_maintenance")
+            && l.contains("err_kind=sqlite")
+            && l.contains("detail=busy")
+            && l.contains("sqlite_code=5")),
+        "expected real backup_maintenance SQLITE_BUSY log on stderr, got: {stderr}"
+    );
+}
+
+#[ignore]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn backup_transient_sqlite_busy_subprocess_helper() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("app.sqlite");
+    crate::db::migrate(&db).await.unwrap();
+    let pool = crate::db::open_checked(&db).await.unwrap();
+    let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
+    seed(&pool, &media).await;
+    let root = dir.path().join("backups");
+    let id = queue(&pool).await;
+
+    // Release the external writer AFTER the first busy_timeout (300ms) and BEFORE a
+    // hypothetical second busy_timeout (600ms) so a buggy fail_active() call WOULD
+    // acquire the lock and corrupt the queued backup to failed.
+    let busy_timeout = std::time::Duration::from_millis(300);
+    let release_after = std::time::Duration::from_millis(420);
+    let short_busy_pool = crate::db::sqlite_pool_options(2)
+        .connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&db)
+                .foreign_keys(true)
+                .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+                .busy_timeout(busy_timeout),
+        )
+        .await
+        .unwrap();
+    let locker_tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+
+    let before_sqlite_lock = Arc::new(tokio::sync::Notify::new());
+    let tick_done = Arc::new(tokio::sync::Notify::new());
+    let hooks = BackupHooks {
+        before_sqlite_lock: Some(before_sqlite_lock.clone()),
+        ..Default::default()
+    };
+    let (controller, shutdown) = crate::worker_ops::Shutdown::channel();
+    let run_task = tokio::spawn(run_with_hooks(
+        short_busy_pool.clone(),
+        media.clone(),
+        root.clone(),
+        shutdown,
+        hooks,
+        Some(tick_done.clone()),
+    ));
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        before_sqlite_lock.notified(),
+    )
+    .await
+    .expect("backup::run should reach SQLite write lock");
+
+    let locker_release = tokio::spawn(async move {
+        tokio::time::sleep(release_after).await;
+        locker_tx.rollback().await.unwrap();
+    });
+
+    // Wait for both the first tick (which logs real SQLITE_BUSY error) and the
+    // between-timeouts lock release before stopping backup::run.
+    tokio::time::timeout(std::time::Duration::from_secs(5), tick_done.notified())
+        .await
+        .expect("backup::run first tick should finish on SQLITE_BUSY");
+    locker_release.await.unwrap();
+    controller.trigger();
+    tokio::time::timeout(std::time::Duration::from_secs(3), run_task)
+        .await
+        .expect("backup::run should exit promptly on shutdown")
+        .unwrap();
+    short_busy_pool.close().await;
+
+    // Transient BUSY must not fail the queued backup via fail_active.
+    let row = sqlx::query("SELECT status,error_message FROM backups WHERE id=?")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(row.get::<&str, _>("status"), "queued");
+    assert!(row.get::<Option<String>, _>("error_message").is_none());
+
+    // Once unlocked, the backup succeeds normally.
+    tick(&pool, &media, &root).await.unwrap();
+    let status: String = sqlx::query_scalar("SELECT status FROM backups WHERE id=?")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "ready");
+    pool.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn backup_interrupted_during_copy_recovers_on_restart_and_preserves_unknown_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("app.sqlite");
+    crate::db::migrate(&db).await.unwrap();
+    let pool = crate::db::open_checked(&db).await.unwrap();
+    let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
+    seed(&pool, &media).await;
+    let root = dir.path().join("backups");
+    fs::create_dir_all(root.join("tmp/unknown-dir")).unwrap();
+    fs::write(root.join("tmp/unknown-dir/keep.txt"), b"keep-scratch").unwrap();
+    fs::write(root.join("manual-keep.tar"), b"keep-archive").unwrap();
+
+    let first = queue(&pool).await;
+
+    let copy_gate = Arc::new(crate::tts::worker::TestGate::new());
+    copy_gate.arm();
+    let _release = ReleaseGateOnDrop(copy_gate.clone());
+    let hooks = BackupHooks {
+        during_copy: Some(copy_gate.clone()),
+        ..Default::default()
+    };
+    let (controller, shutdown) = crate::worker_ops::Shutdown::channel();
+    let p = pool.clone();
+    let m = media.clone();
+    let r = root.clone();
+    let task = tokio::spawn(async move { tick_with_hooks(&p, &m, &r, &shutdown, &hooks).await });
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), copy_gate.entered())
+        .await
+        .expect("backup build should reach copy gate");
+    controller.trigger();
+    copy_gate.release();
+
+    let res = tokio::time::timeout(std::time::Duration::from_secs(3), task)
+        .await
+        .expect("interrupted backup build should exit promptly")
+        .unwrap();
+    assert!(res.is_ok(), "shutdown interruption must not return Err");
+
+    // First backup stays running (never falsely marked ready).
+    let first_status: String = sqlx::query_scalar("SELECT status FROM backups WHERE id=?")
+        .bind(&first)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(first_status, "running");
+    assert!(!root.join("tmp").join(&first).exists());
+    assert!(root.join("tmp/unknown-dir/keep.txt").exists());
+    assert!(root.join("manual-keep.tar").exists());
+
+    // Restart tick recovers the interrupted running backup as failed and cleans its scratch/archive.
+    tick(&pool, &media, &root).await.unwrap();
+    let first_row = sqlx::query("SELECT status,error_message,file_name FROM backups WHERE id=?")
+        .bind(&first)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(first_row.get::<&str, _>("status"), "failed");
+    assert_eq!(
+        first_row.get::<Option<&str>, _>("error_message"),
+        Some("备份中断，请重新备份")
+    );
+    assert!(first_row.get::<Option<String>, _>("file_name").is_none());
+
+    // A subsequent queued backup succeeds normally without disturbing unknown files.
+    let second = queue(&pool).await;
+    tick(&pool, &media, &root).await.unwrap();
+    let second_row = sqlx::query("SELECT status,file_name FROM backups WHERE id=?")
+        .bind(&second)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(second_row.get::<&str, _>("status"), "ready");
+    assert!(root
+        .join(second_row.get::<String, _>("file_name"))
+        .is_file());
+    assert!(root.join("tmp/unknown-dir/keep.txt").exists());
+    assert!(root.join("manual-keep.tar").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn backup_interrupted_during_tar_read_stops_without_spin_releases_locks_and_recovers() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("app.sqlite");
+    crate::db::migrate(&db).await.unwrap();
+    let pool = crate::db::open_checked(&db).await.unwrap();
+    let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
+    seed(&pool, &media).await;
+
+    // Make the referenced audio larger than std::io::copy's internal buffer so tar::Builder
+    // performs multiple reads on the entry and hits the post-shutdown read immediately.
+    let audio_rel: String = sqlx::query_scalar("SELECT file_path FROM audio_renditions LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let large_audio = vec![0x5au8; 256 * 1024];
+    media.write_atomic(&audio_rel, &large_audio).unwrap();
+    sqlx::query("UPDATE audio_renditions SET byte_size=? WHERE file_path=?")
+        .bind(large_audio.len() as i64)
+        .bind(&audio_rel)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let root = dir.path().join("backups");
+    fs::create_dir_all(root.join("tmp/unknown-dir")).unwrap();
+    fs::write(root.join("tmp/unknown-dir/keep.txt"), b"keep-scratch").unwrap();
+    fs::write(root.join("manual-keep.tar"), b"keep-archive").unwrap();
+
+    let first = queue(&pool).await;
+
+    let tar_gate = Arc::new(crate::tts::worker::TestGate::new());
+    tar_gate.arm();
+    let _release = ReleaseGateOnDrop(tar_gate.clone());
+    let reads_after_shutdown = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hooks = BackupHooks {
+        during_tar: Some(tar_gate.clone()),
+        tar_reads_after_shutdown: Some(reads_after_shutdown.clone()),
+        ..Default::default()
+    };
+    let (controller, shutdown) = crate::worker_ops::Shutdown::channel();
+    let p = pool.clone();
+    let m = media.clone();
+    let r = root.clone();
+    let task = tokio::spawn(async move { tick_with_hooks(&p, &m, &r, &shutdown, &hooks).await });
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), tar_gate.entered())
+        .await
+        .expect("backup build should pause inside tar entry data read");
+    let started = std::time::Instant::now();
+    controller.trigger();
+    tar_gate.release();
+
+    let res = tokio::time::timeout(std::time::Duration::from_secs(2), task)
+        .await
+        .expect("tar read cancellation must exit without spinning or runtime timeout")
+        .unwrap();
+    assert!(res.is_ok(), "shutdown interruption during tar must be Ok");
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    assert_eq!(
+        reads_after_shutdown.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "std::io::copy must abort on the first post-shutdown read without retrying"
+    );
+
+    // Blocking thread must have released both the exclusive worker lease and media snapshot lock.
+    let worker_lock = media
+        .backup_worker_guard()
+        .unwrap()
+        .expect("backup worker lease must be released");
+    let media_lock = media
+        .deletion_guard()
+        .unwrap()
+        .expect("media snapshot lock must be released");
+    drop(media_lock);
+    drop(worker_lock);
+
+    // Ownership stays persisted on the running row, scratch is removed, and unknown entries stay intact.
+    let row = sqlx::query("SELECT status,file_name FROM backups WHERE id=?")
+        .bind(&first)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(row.get::<&str, _>("status"), "running");
+    let file_name: String = row.get("file_name");
+    assert!(!root.join(&file_name).exists());
+    assert!(!root.join("tmp").join(&first).exists());
+    assert!(root.join("tmp/unknown-dir/keep.txt").exists());
+    assert!(root.join("manual-keep.tar").exists());
+
+    // Restart tick recovers the interrupted backup and allows a subsequent backup to succeed.
+    tick(&pool, &media, &root).await.unwrap();
+    let recovered = sqlx::query("SELECT status,error_message,file_name FROM backups WHERE id=?")
+        .bind(&first)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(recovered.get::<&str, _>("status"), "failed");
+    assert_eq!(
+        recovered.get::<Option<&str>, _>("error_message"),
+        Some("备份中断，请重新备份")
+    );
+    assert!(recovered.get::<Option<String>, _>("file_name").is_none());
+
+    let second = queue(&pool).await;
+    tick(&pool, &media, &root).await.unwrap();
+    let second_row = sqlx::query("SELECT status,file_name FROM backups WHERE id=?")
+        .bind(&second)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(second_row.get::<&str, _>("status"), "ready");
+    assert!(root
+        .join(second_row.get::<String, _>("file_name"))
+        .is_file());
+    assert!(root.join("tmp/unknown-dir/keep.txt").exists());
+    assert!(root.join("manual-keep.tar").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn backup_claim_stops_before_write_and_rolls_back_before_commit() {
+    for before_commit in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("app.sqlite");
+        crate::db::migrate(&db).await.unwrap();
+        let pool = crate::db::open_checked(&db).await.unwrap();
+        let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
+        seed(&pool, &media).await;
+        let root = dir.path().join("backups");
+        let id = queue(&pool).await;
+
+        let gate = Arc::new(crate::tts::worker::TestGate::new());
+        gate.arm();
+        let _release = ReleaseGateOnDrop(gate.clone());
+        let hooks = if before_commit {
+            BackupHooks {
+                before_claim_commit: Some(gate.clone()),
+                ..Default::default()
+            }
+        } else {
+            BackupHooks {
+                before_claim: Some(gate.clone()),
+                ..Default::default()
+            }
+        };
+        let (controller, shutdown) = crate::worker_ops::Shutdown::channel();
+        let p = pool.clone();
+        let m = media.clone();
+        let r = root.clone();
+        let task =
+            tokio::spawn(async move { tick_with_hooks(&p, &m, &r, &shutdown, &hooks).await });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), gate.entered())
+            .await
+            .expect("backup claim should reach gate");
+        controller.trigger();
+        gate.release();
+
+        let res = tokio::time::timeout(std::time::Duration::from_secs(3), task)
+            .await
+            .expect("backup claim should exit promptly on shutdown")
+            .unwrap();
+        assert!(res.is_ok());
+
+        let row = sqlx::query("SELECT status,error_message,file_name FROM backups WHERE id=?")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            row.get::<&str, _>("status"),
+            "queued",
+            "before_commit={before_commit}: uncommitted backup claim must roll back to queued"
+        );
+        assert!(row.get::<Option<String>, _>("error_message").is_none());
+        assert!(row.get::<Option<String>, _>("file_name").is_none());
+
+        // Subsequent restart tick runs the preserved queued backup cleanly.
+        tick(&pool, &media, &root).await.unwrap();
+        let status: String = sqlx::query_scalar("SELECT status FROM backups WHERE id=?")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(status, "ready");
+        pool.close().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn backup_interrupted_before_rename_never_publishes_and_recovers_on_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("app.sqlite");
+    crate::db::migrate(&db).await.unwrap();
+    let pool = crate::db::open_checked(&db).await.unwrap();
+    let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
+    seed(&pool, &media).await;
+    let root = dir.path().join("backups");
+    let id = queue(&pool).await;
+
+    let rename_gate = Arc::new(crate::tts::worker::TestGate::new());
+    rename_gate.arm();
+    let _release = ReleaseGateOnDrop(rename_gate.clone());
+    let hooks = BackupHooks {
+        before_rename: Some(rename_gate.clone()),
+        ..Default::default()
+    };
+    let (controller, shutdown) = crate::worker_ops::Shutdown::channel();
+    let p = pool.clone();
+    let m = media.clone();
+    let r = root.clone();
+    let task = tokio::spawn(async move { tick_with_hooks(&p, &m, &r, &shutdown, &hooks).await });
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), rename_gate.entered())
+        .await
+        .expect("backup build should reach before_rename gate");
+    controller.trigger();
+    rename_gate.release();
+
+    tokio::time::timeout(std::time::Duration::from_secs(3), task)
+        .await
+        .expect("backup build should exit promptly after before_rename shutdown")
+        .unwrap()
+        .unwrap();
+    let row = sqlx::query("SELECT status,file_name FROM backups WHERE id=?")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(row.get::<&str, _>("status"), "running");
+    let name: String = row.get("file_name");
+    assert!(!root.join(&name).exists());
+    assert!(!root.join(format!("{name}.sha256")).exists());
+
+    tick(&pool, &media, &root).await.unwrap();
+    let status: String = sqlx::query_scalar("SELECT status FROM backups WHERE id=?")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "failed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn backup_build_sqlite_trigger_error_logs_code_without_leaking_sentinel() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("app.sqlite");
+    crate::db::migrate(&db).await.unwrap();
+    let pool = crate::db::open_checked(&db).await.unwrap();
+    let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
+    seed(&pool, &media).await;
+    let root = dir.path().join("backups");
+    let sentinel = format!("SENTINEL_BACKUP_SQLITE_{}", uuid::Uuid::new_v4());
+    sqlx::query(&format!(
+        "CREATE TRIGGER fail_ready_backup BEFORE UPDATE OF status ON backups \
+         WHEN NEW.status='ready' \
+         BEGIN SELECT RAISE(ABORT, '{sentinel}'); END"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let id = queue(&pool).await;
+    let capture = crate::worker_ops::test_capture::LogCapture::start();
+    tick(&pool, &media, &root).await.unwrap();
+
+    let row = sqlx::query("SELECT status,error_message FROM backups WHERE id=?")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(row.get::<&str, _>("status"), "failed");
+    let msg: String = row.get("error_message");
+    assert!(!msg.contains(&sentinel), "error_message leaked sentinel");
+
+    let lines = capture.snapshot();
+    assert!(
+        lines.iter().any(|l| l.contains("op=backup_build")
+            && l.contains(&format!("id={id}"))
+            && l.contains("err_kind=sqlite")
+            && l.contains("sqlite_code=1811")),
+        "expected sanitized backup_build sqlite_code=1811 log, got {lines:?}"
+    );
+    assert!(
+        lines.iter().all(|l| !l.contains(&sentinel)),
+        "sentinel leaked into worker logs: {lines:?}"
+    );
+}
+
+#[test]
+fn backup_run_shutdown_on_dedicated_runtime_drop_has_no_tokio_panic() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("app.sqlite");
+    let media_dir = dir.path().join("media");
+    let root = dir.path().join("backups");
+
+    // Reproduces the exact runtime-drop scenario from main() when stopping while
+    // waiting on .backup-media.lock or during active backup copy.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        crate::db::migrate(&db).await.unwrap();
+        let pool = crate::db::open_checked(&db).await.unwrap();
+        let media = Arc::new(crate::files::Files::open(&media_dir).unwrap());
+        seed(&pool, &media).await;
+        let _id = queue(&pool).await;
+        let blocker = media.deletion_guard().unwrap().unwrap();
+        let (controller, shutdown) = crate::worker_ops::Shutdown::channel();
+        let handle = tokio::spawn(run(pool.clone(), media.clone(), root.clone(), shutdown));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        controller.trigger();
+        handle.await.unwrap();
+        drop(blocker);
+        pool.close().await;
+    });
+    // Dropping the runtime must complete cleanly without any Tokio timer panic.
+    drop(runtime);
+}
+
+#[test]
+fn backup_regular_rejects_fifo_and_symlink_without_blocking() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real.bin");
+    fs::write(&real, b"hello").unwrap();
+    assert!(regular(&real).is_ok());
+
+    let link = dir.path().join("link.bin");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert!(
+        regular(&link).is_err(),
+        "regular() must not follow symlinks"
+    );
+
+    let fifo = dir.path().join("cover.fifo");
+    let c_fifo = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+    let started = std::time::Instant::now();
+    let err = regular(&fifo).expect_err("regular() must reject no-writer FIFO");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "regular() blocked on no-writer FIFO: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        err.downcast_ref::<WorkerOpError>()
+            .is_some_and(|e| matches!(e, WorkerOpError::ExpectedRegularFile)),
+        "expected ExpectedRegularFile, got: {err}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn backup_fifo_cover_fails_fast_without_blocking_or_holding_locks() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("app.sqlite");
+    crate::db::migrate(&db).await.unwrap();
+    let pool = crate::db::open_checked(&db).await.unwrap();
+    let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
+    seed(&pool, &media).await;
+
+    // Replace the synthetic cover with a no-writer FIFO.
+    let cover_path = media.resolve("covers/test.webp").unwrap();
+    fs::remove_file(&cover_path).unwrap();
+    let c_cover = std::ffi::CString::new(cover_path.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c_cover.as_ptr(), 0o600) }, 0);
+
+    let root = dir.path().join("backups");
+    let id = queue(&pool).await;
+    let started = std::time::Instant::now();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        tick(&pool, &media, &root),
+    )
+    .await
+    .expect("backup tick must not hang on a no-writer FIFO cover")
+    .unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+
+    let row = sqlx::query("SELECT status,error_message FROM backups WHERE id=?")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(row.get::<&str, _>("status"), "failed");
+    assert!(
+        row.get::<String, _>("error_message")
+            .contains("snapshot file missing or unsafe"),
+        "unexpected error_message: {}",
+        row.get::<String, _>("error_message")
+    );
+
+    // Locks must be released cleanly so subsequent backups succeed once fixed.
+    let worker_lock = media
+        .backup_worker_guard()
+        .unwrap()
+        .expect("backup worker lock must be released");
+    let media_lock = media
+        .deletion_guard()
+        .unwrap()
+        .expect("media snapshot lock must be released");
+    drop(media_lock);
+    drop(worker_lock);
+
+    fs::remove_file(&cover_path).unwrap();
+    media
+        .write_atomic("covers/test.webp", b"synthetic-cover-restored")
+        .unwrap();
+    let retry = queue(&pool).await;
+    tick(&pool, &media, &root).await.unwrap();
+    let status: String = sqlx::query_scalar("SELECT status FROM backups WHERE id=?")
+        .bind(&retry)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "ready");
+    pool.close().await;
 }

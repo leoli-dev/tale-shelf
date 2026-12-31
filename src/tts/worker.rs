@@ -14,10 +14,29 @@ mod qwen;
 mod recovery;
 pub(crate) mod reference;
 use super::*;
-use crate::files::Files;
+use crate::{
+    files::Files,
+    worker_ops::{is_shutdown_error, log_error, log_shutdown_count, log_task_exit, Shutdown},
+};
 use sqlx::{Row, SqlitePool};
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+const DEFAULT_SHUTDOWN_ABORT_DRAIN: Duration = Duration::from_secs(3);
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+type ExtraTask = (
+    &'static str,
+    std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
+);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RunOutcome {
+    pub(crate) clean: bool,
+    pub(crate) abnormal_exit: bool,
+}
+impl RunOutcome {
+    pub(crate) fn exit_success(self) -> bool {
+        self.clean && !self.abnormal_exit
+    }
+}
 // Linux ENOSPC/EDQUOT and SQLite SQLITE_FULL. A failed write can
 // follow a paid send. Keep the ledger intact for explicit recovery.
 fn storage_full(err: &(dyn std::error::Error + 'static)) -> bool {
@@ -50,7 +69,19 @@ pub struct Worker {
     #[cfg(test)]
     pub claim_gate: Option<Arc<TestGate>>,
     #[cfg(test)]
+    pub claim_before_write_gate: Option<Arc<TestGate>>,
+    #[cfg(test)]
+    pub claim_before_commit_gate: Option<Arc<TestGate>>,
+    #[cfg(test)]
     pub available_override: Option<Arc<std::sync::atomic::AtomicU64>>,
+    #[cfg(test)]
+    pub shutdown_grace: Duration,
+    #[cfg(test)]
+    pub shutdown_abort_drain: Duration,
+    #[cfg(test)]
+    pub backup_root: Option<PathBuf>,
+    #[cfg(test)]
+    pub heartbeat_path: Option<PathBuf>,
 }
 #[cfg(test)]
 #[derive(Default)]
@@ -90,8 +121,17 @@ impl TestGate {
         if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
             self.entered.notify_one();
             let mut done = self.released.lock().unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(15);
             while !*done {
-                done = self.cv.wait(done).unwrap();
+                let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now())
+                else {
+                    break;
+                };
+                let (guard, timeout) = self.cv.wait_timeout(done, remaining).unwrap();
+                done = guard;
+                if timeout.timed_out() {
+                    break;
+                }
             }
         }
     }
@@ -127,17 +167,36 @@ impl Worker {
             #[cfg(test)]
             claim_gate: None,
             #[cfg(test)]
+            claim_before_write_gate: None,
+            #[cfg(test)]
+            claim_before_commit_gate: None,
+            #[cfg(test)]
             available_override: None,
+            #[cfg(test)]
+            shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
+            #[cfg(test)]
+            shutdown_abort_drain: DEFAULT_SHUTDOWN_ABORT_DRAIN,
+            #[cfg(test)]
+            backup_root: None,
+            #[cfg(test)]
+            heartbeat_path: None,
         }
     }
     pub async fn execute(&self, id: &str) -> Result<()> {
+        self.execute_until(id, &Shutdown::never()).await
+    }
+    pub(crate) async fn execute_until(&self, id: &str, shutdown: &Shutdown) -> Result<()> {
         #[cfg(test)]
         let heartbeat_interval = self.heartbeat_interval;
         #[cfg(not(test))]
         let heartbeat_interval = Duration::from_secs(15);
         let heartbeat = async {
             loop {
-                tokio::time::sleep(heartbeat_interval).await;
+                if shutdown.sleep(heartbeat_interval).await {
+                    // Stop extending the 60s lease during shutdown without
+                    // prematurely cancelling in-flight wind-down work.
+                    std::future::pending::<()>().await;
+                }
                 let now = crate::auth::now_ms();
                 let n=sqlx::query("UPDATE tts_jobs SET lease_expires_at_ms=?,updated_at_ms=? WHERE id=? AND status='running' AND lease_owner=? AND lease_expires_at_ms>CAST(unixepoch('subsec')*1000 AS INTEGER)").bind(now+60_000).bind(now).bind(id).bind(&self.id).execute(&self.pool).await?;
                 if n.rows_affected() == 0 {
@@ -156,86 +215,279 @@ impl Worker {
         }
     }
     pub async fn run(self, slots: usize) {
+        let _ = self.run_until(slots, Shutdown::never()).await;
+    }
+    pub(crate) async fn run_until(self, slots: usize, shutdown: Shutdown) -> RunOutcome {
+        self.run_with_extra(slots, shutdown, None).await
+    }
+    #[cfg(test)]
+    pub(crate) async fn run_until_with_test_task<F>(
+        self,
+        slots: usize,
+        shutdown: Shutdown,
+        name: &'static str,
+        task: F,
+    ) -> RunOutcome
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        self.run_with_extra(slots, shutdown, Some((name, Box::pin(task))))
+            .await
+    }
+    async fn run_with_extra(
+        self,
+        slots: usize,
+        shutdown: Shutdown,
+        extra: Option<ExtraTask>,
+    ) -> RunOutcome {
+        #[cfg(test)]
+        let (shutdown_grace, shutdown_abort_drain, backup_root, heartbeat_path) = (
+            self.shutdown_grace,
+            self.shutdown_abort_drain,
+            self.backup_root.clone().unwrap_or_else(crate::backup::root),
+            self.heartbeat_path
+                .clone()
+                .unwrap_or_else(|| PathBuf::from(crate::worker_ops::WORKER_HEARTBEAT_PATH)),
+        );
+        #[cfg(not(test))]
+        let (shutdown_grace, shutdown_abort_drain, backup_root, heartbeat_path) = (
+            DEFAULT_SHUTDOWN_GRACE,
+            DEFAULT_SHUTDOWN_ABORT_DRAIN,
+            crate::backup::root(),
+            PathBuf::from(crate::worker_ops::WORKER_HEARTBEAT_PATH),
+        );
+
+        let (stop_controller, effective_shutdown) = Shutdown::channel();
+        let heartbeat_writer = crate::worker_ops::HeartbeatWriter::new();
         let mut tasks = tokio::task::JoinSet::new();
-        tasks.spawn(crate::backup::run(self.pool.clone(), self.files.clone()));
-        tasks.spawn(
+        let mut names: HashMap<tokio::task::Id, (&'static str, Option<usize>)> = HashMap::new();
+        if let Some((name, fut)) = extra {
+            let handle = tasks.spawn(fut);
+            names.insert(handle.id(), (name, None));
+        }
+        let handle = tasks.spawn(crate::backup::run(
+            self.pool.clone(),
+            self.files.clone(),
+            backup_root,
+            effective_shutdown.clone(),
+        ));
+        names.insert(handle.id(), ("backup", None));
+        let handle = tasks.spawn(
             crate::audio::alignment::Worker {
                 pool: self.pool.clone(),
                 files: self.files.clone(),
                 #[cfg(test)]
                 fail_marker_sync: false,
             }
-            .run(),
+            .run_until(effective_shutdown.clone()),
         );
-        for _ in 0..slots {
+        names.insert(handle.id(), ("alignment", None));
+        for slot in 0..slots {
             let mut w = self.clone();
             w.id = format!("{}:{}", self.id, uuid::Uuid::new_v4());
-            tasks.spawn(async move {
+            let slot_shutdown = effective_shutdown.clone();
+            let handle = tasks.spawn(async move {
                 loop {
-                    match w.claim_with_wait().await {
+                    if slot_shutdown.is_triggered() {
+                        break;
+                    }
+                    match w.claim_with_wait_until(&slot_shutdown).await {
                         Ok((Some(id), _)) => {
-                            if w.execute(&id).await.is_err() {
-                                eprintln!("TTS execution interrupted; lease recovery pending");
+                            if slot_shutdown.is_triggered() {
+                                break;
+                            }
+                            if let Err(err) = w.execute_until(&id, &slot_shutdown).await {
+                                if !is_shutdown_error(err.as_ref()) {
+                                    log_error("tts_execute", Some(&id), err.as_ref());
+                                }
                             }
                         }
-                        Ok((None, wait)) => tokio::time::sleep(wait).await,
-                        Err(_) => {
-                            eprintln!("TTS claim failed");
-                            tokio::time::sleep(Duration::from_secs(2)).await;
+                        Ok((None, wait)) => {
+                            if slot_shutdown.sleep(wait).await {
+                                break;
+                            }
+                        }
+                        Err(err) if is_shutdown_error(err.as_ref()) => break,
+                        Err(err) => {
+                            log_error("tts_claim", None, err.as_ref());
+                            if slot_shutdown.sleep(Duration::from_secs(2)).await {
+                                break;
+                            }
                         }
                     }
                 }
             });
+            names.insert(handle.id(), ("tts_slot", Some(slot)));
         }
         let w = self.clone();
-        tasks.spawn(async move {
+        let fc_shutdown = effective_shutdown.clone();
+        let handle = tasks.spawn(async move {
             loop {
-                if w.factory_cleanup().await.is_err() {
-                    eprintln!("Factory cleanup deferred");
+                if fc_shutdown.is_triggered() {
+                    break;
                 }
-                tokio::time::sleep(Duration::from_secs(3)).await;
+                if let Err(err) = w.factory_cleanup().await {
+                    if !is_shutdown_error(err.as_ref()) {
+                        log_error("factory_cleanup", None, err.as_ref());
+                    }
+                }
+                if fc_shutdown.sleep(Duration::from_secs(3)).await {
+                    break;
+                }
             }
         });
+        names.insert(handle.id(), ("factory_cleanup", None));
         let w = self.clone();
-        tasks.spawn(async move {
+        let recover_shutdown = effective_shutdown.clone();
+        let handle = tasks.spawn(async move {
             loop {
-                if w.recover().await.is_err() {
-                    eprintln!("TTS recovery failed");
+                if recover_shutdown.is_triggered() {
+                    break;
                 }
-                tokio::time::sleep(Duration::from_secs(15)).await;
+                if let Err(err) = w.recover_until(&recover_shutdown).await {
+                    if !is_shutdown_error(err.as_ref()) {
+                        log_error("tts_recover", None, err.as_ref());
+                    }
+                }
+                if recover_shutdown.sleep(Duration::from_secs(15)).await {
+                    break;
+                }
             }
         });
-        tasks.spawn(async {
+        names.insert(handle.id(), ("tts_recover", None));
+        let hb_path = heartbeat_path.clone();
+        let hb_shutdown = effective_shutdown.clone();
+        let hb_writer = heartbeat_writer.clone();
+        let handle = tasks.spawn(async move {
             loop {
-                let _ = std::fs::write(
-                    "/tmp/taleshelf-worker-heartbeat",
-                    std::process::id().to_string(),
-                );
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                if hb_shutdown.is_triggered() {
+                    break;
+                }
+                hb_writer.touch(&hb_path);
+                if hb_shutdown.sleep(Duration::from_secs(5)).await {
+                    break;
+                }
             }
         });
+        names.insert(handle.id(), ("heartbeat", None));
         let w = self.clone();
-        tasks.spawn(async move {
+        let health_shutdown = effective_shutdown.clone();
+        let handle = tasks.spawn(async move {
             loop {
-                if w.health().await.is_err() {
-                    eprintln!("TTS health check failed");
+                if health_shutdown.is_triggered() {
+                    break;
                 }
-                tokio::time::sleep(Duration::from_secs(60)).await;
+                tokio::select! {
+                    biased;
+                    _ = health_shutdown.cancelled() => break,
+                    res = w.health() => {
+                        if let Err(err) = res {
+                            if !is_shutdown_error(err.as_ref()) {
+                                log_error("tts_health", None, err.as_ref());
+                            }
+                        }
+                    }
+                }
+                if health_shutdown.sleep(Duration::from_secs(60)).await {
+                    break;
+                }
             }
         });
-        tasks.spawn(async move {
+        names.insert(handle.id(), ("tts_health", None));
+        let cleanup_shutdown = effective_shutdown.clone();
+        let cleanup_hb_path = heartbeat_path.clone();
+        let cleanup_hb_writer = heartbeat_writer;
+        let handle = tasks.spawn(async move {
             loop {
-                if self.cleanup().await.is_err() {
-                    eprintln!("TTS cleanup failed");
+                if cleanup_shutdown.is_triggered() {
+                    break;
                 }
-                let _ = std::fs::write(
-                    "/tmp/taleshelf-worker-heartbeat",
-                    std::process::id().to_string(),
-                );
-                tokio::time::sleep(Duration::from_secs(30)).await;
+                if let Err(err) = self.cleanup_until(&cleanup_shutdown).await {
+                    if !is_shutdown_error(err.as_ref()) {
+                        log_error("tts_cleanup", None, err.as_ref());
+                    }
+                }
+                if cleanup_shutdown.is_triggered() {
+                    break;
+                }
+                cleanup_hb_writer.touch(&cleanup_hb_path);
+                if cleanup_shutdown.sleep(Duration::from_secs(30)).await {
+                    break;
+                }
             }
         });
-        while tasks.join_next().await.is_some() {}
+        names.insert(handle.id(), ("tts_cleanup", None));
+
+        let mut abnormal_exit = false;
+        tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => {
+                stop_controller.trigger();
+            }
+            joined = tasks.join_next_with_id() => {
+                match joined {
+                    Some(res) => {
+                        // 正常停机信号尚未触发前，所有后台子任务均为常驻循环；
+                        // 任一子任务提前退出或 panic 均视为致命异常，立即停止新领取、
+                        // 停写并移除心跳，进入受控排空并返回非零退出状态。
+                        record_task_exit(&mut names, res, false);
+                        abnormal_exit = true;
+                        stop_controller.trigger();
+                        crate::worker_ops::remove_own_heartbeat(&heartbeat_path);
+                    }
+                    None => {
+                        return RunOutcome {
+                            clean: true,
+                            abnormal_exit,
+                        };
+                    }
+                }
+            }
+        }
+
+        let deadline = tokio::time::Instant::now() + shutdown_grace;
+        let mut clean = true;
+        while !tasks.is_empty() {
+            match tokio::time::timeout_at(deadline, tasks.join_next_with_id()).await {
+                Ok(Some(res)) => {
+                    if matches!(&res, Err(err) if err.is_panic()) {
+                        abnormal_exit = true;
+                    }
+                    record_task_exit(&mut names, res, true);
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    log_shutdown_count("worker_shutdown_grace_elapsed", tasks.len());
+                    tasks.abort_all();
+                    let abort_deadline = tokio::time::Instant::now() + shutdown_abort_drain;
+                    while !tasks.is_empty() {
+                        match tokio::time::timeout_at(abort_deadline, tasks.join_next_with_id())
+                            .await
+                        {
+                            Ok(Some(res)) => {
+                                if matches!(&res, Err(err) if err.is_panic()) {
+                                    abnormal_exit = true;
+                                }
+                                record_task_exit(&mut names, res, true);
+                            }
+                            Ok(None) => break,
+                            Err(_) => {
+                                clean = false;
+                                break;
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        crate::worker_ops::remove_own_heartbeat(&heartbeat_path);
+        log_shutdown_count("worker_shutdown_complete", tasks.len());
+        crate::worker_ops::flush_worker_logs();
+        RunOutcome {
+            clean,
+            abnormal_exit,
+        }
     }
     // Called inside the same writer transaction as every publication or chunk mutation.
     async fn owned(
@@ -293,5 +545,34 @@ impl Worker {
             }
         }
         Ok(status.is_none())
+    }
+}
+
+fn record_task_exit(
+    names: &mut HashMap<tokio::task::Id, (&'static str, Option<usize>)>,
+    res: std::result::Result<(tokio::task::Id, ()), tokio::task::JoinError>,
+    shutting_down: bool,
+) {
+    match res {
+        Ok((id, ())) => {
+            let (task, slot) = names.remove(&id).unwrap_or(("unknown", None));
+            let reason = if shutting_down {
+                "shutdown"
+            } else {
+                "unexpected_exit"
+            };
+            log_task_exit(task, slot, reason);
+        }
+        Err(join_err) => {
+            let (task, slot) = names.remove(&join_err.id()).unwrap_or(("unknown", None));
+            let reason = if join_err.is_panic() {
+                "panic"
+            } else if join_err.is_cancelled() {
+                "cancelled"
+            } else {
+                "join_error"
+            };
+            log_task_exit(task, slot, reason);
+        }
     }
 }

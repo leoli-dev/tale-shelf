@@ -193,6 +193,24 @@ docker run --rm -v "$PWD:/workspace:ro" -v /workspace/target \
 
 按[升级流程](redeploy.md)构建、演练、快照、迁移并保留回退路径。保留项目名、原始密钥环和 Caddy 的持久卷。移动目录时先停服，复制数据，保留属主和权限，再改 `.env`。Compose 只改变挂载位置，不会搬动数据。验收前保留旧目录。数据库格式不兼容的早期版本请用 [TXT 导出](legacy-export.md)。
 
+## 后台进程停止、恢复与日志
+
+`taleshelf worker` 收到 `SIGTERM` 或 `SIGINT` 后会立即广播停机信号（先触发停机再写日志），正常排空退出码为 `0`，退出总耗时受 Compose 默认 30 秒 `stop_grace_period` 约束：
+
+- **停领、回滚与退让锁等待**：收到信号后停止领取新的语音合成、对齐和备份任务（已在事务内写入但尚未提交的领取会显式回滚，避免空占租约或阻挡对齐单槽），并退出空闲轮询以及可中断的媒体锁、清理锁和 SQLite 写锁等待。若停机时已有不可立即中断的短维护查询（例如过期导入清理或外部长期持有 SQLite 写锁）正在执行，整体退出可能耗时数秒，不承诺瞬时退出，但保持在 30 秒停机宽限内。
+- **租约保护与恢复**：正在执行的语音合成与逐词对齐任务获得最长 10 秒收尾宽限；超时仍未结束时安全取消任务并显式回收，不提前清除 60 秒数据库租约，避免旧租约被其他进程抢占。租约到期后由原恢复流程重新排队或按不确定发送规则挂起。
+- **备份中断与续跑**：尚未领取的排队备份保持 `queued` 不被误伤；若在复制或 tar 归档读取阶段收到停机信号，会在文件/分块或条目读取边界直接中止并释放文件锁，不误报 `ready`，也不影响其他排队备份。备份读取媒体文件时会拒绝符号链接和管道等非普通文件，避免阻塞。重启后后台持锁将中断的 `running` 记录标为失败并回收已知暂存与未完成归档，未知目录和归档保持不动。
+- **心跳安全、配置校验与异常退出**：`worker` 子命令在启动最早阶段（早于配置校验、数据库打开与媒体初始化）即会清除与当前进程 PID 一致的旧单链接普通心跳文件，避免进程被强制终止并复用 PID 快速重启或启动失败时残留伪健康状态，同时不影响其他进程的心跳。随后在打开数据库、媒体目录及任何领取或清理前校验配置：`TALESHELF_DATABASE_PATH`、`TALESHELF_MEDIA_ROOT` 须为合法 UTF-8 路径，非 UTF-8 值或非法 `TALESHELF_WORKER_SLOTS` 会输出脱敏日志 `worker_error op=worker_startup err_kind=invalid_config`（`detail=database_path`/`media_root`/`worker_slots`）并退出非零，避免与 API 在不同目录继续运行。心跳写入、`health worker` 读取（带大小上限）和清理均以非阻塞、不跟随符号链接的方式校验单链接普通文件，明确拒绝符号链接、硬链接、FIFO 及其他特殊文件（清理前额外核对设备与 inode 身份），不阻塞停机；心跳写入失败时输出限频脱敏日志 `worker_error op=worker_heartbeat`，若路径上原有有效心跳尚未过期，其在 20 秒窗口内仍可能通过检查，特殊文件则会被明确拒绝。心跳文件应存放在独立私有的临时目录（`/tmp`）内，该检查不针对共享可写目录中的并发路径篡改提供隔离。正常停机且外层任务全部回收（含宽限到期后 3 秒中止窗口内被取消的任务，前提是无 panic）时退出码为 `0`；启动失败（运行时构建、配置、数据库、媒体初始化或信号注册失败）、任一外层后台子任务提前退出（`unexpected_exit`）或发生 panic（停机前或停机回收期间），或 3 秒中止回收窗口结束仍有外层 `JoinSet` 任务未排空（`remaining>0`）时，进程返回非零退出码（`1`），随后进入最长 2 秒的 Tokio 运行时收尾兜底；正常与异常退出前均仅在心跳为单链接普通文件、内容与当前 PID 一致且身份匹配时将其移除。
+
+后台进程通过标准错误输出脱敏的结构化 `key=value` 日志，便于用 `ts logs worker` 检索。工作进程日志写入采用单后台线程与有界内存队列，不修改继承/共享标准错误描述符的阻塞属性，写入失败（如磁盘满 `/dev/full`）不会触发 panic，也不会阻塞停机；当标准错误管道长时间堵塞无人读取时，超出队列容量或探测超时的日志会被安全丢弃，待标准错误恢复可写后输出 `worker_event op=worker_log_dropped dropped=<数量>` 提示丢弃行数：
+
+| 前缀 | 字段 | 说明 |
+| --- | --- | --- |
+| `worker_error` | `op`、`id`（仅规范 UUID，无则省略）、`err_kind`、`detail`、`sqlite_code`、`io_kind`、`errno` | 记录启动与运行期操作错误，包含 SQLx SQLite 数字码（如忙锁 `5`、触发器约束 `1811`）和 I/O 类型/系统错误码。 |
+| `worker_event` | `op`、`signal`、`task`、`slot`、`id`、`reason`、`remaining`、`dropped` | 记录停机信号（`sigterm`/`sigint`）、panic 固定摘要（`worker_panic`）、日志堵塞丢弃计数（`worker_log_dropped`）、各外层子任务退出原因（`shutdown`/`unexpected_exit`/`cancelled`/`panic`/`join_error`）与回收结果（`remaining` 表示尚未排空的 `JoinSet` 外层任务数，不含内层 `spawn_blocking` 线程）。 |
+
+常见 `op` 包括：`worker_startup`、`worker_heartbeat`、`worker_panic`、`worker_log_dropped`、`tts_claim`、`tts_execute`、`tts_recover`、`tts_cleanup`、`tts_health`、`factory_cleanup`、`alignment_claim`、`alignment_execute`、`alignment_recover`、`backup_maintenance`、`backup_build`、`backup_scratch_cleanup`、`backup_archive_cleanup`、`worker_shutdown`、`worker_task_exit`、`worker_shutdown_grace_elapsed`、`worker_shutdown_complete`。日志不会输出原始错误文本、正文内容、服务地址、响应正文、内部路径、凭据、非规范编号或 panic 载荷。
+
 ## 命令行
 
 | 命令 | 用途 |

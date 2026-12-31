@@ -109,13 +109,14 @@ pub fn worker(heartbeat: &Path) -> io::Result<()> {
 pub(crate) const WORKER_STALE_MS: i64 = 20_000;
 
 pub fn worker_process(heartbeat: &Path, command: &[u8]) -> io::Result<()> {
-    let meta = std::fs::metadata(heartbeat)?;
+    let (meta, bytes) = crate::worker_ops::read_heartbeat_regular(heartbeat)?;
     if meta.modified()?.elapsed().map_err(io::Error::other)?
         > Duration::from_millis(WORKER_STALE_MS as u64)
     {
         return Err(io::Error::other("worker heartbeat stale"));
     }
-    let pid: u32 = std::fs::read_to_string(heartbeat)?
+    let pid: u32 = std::str::from_utf8(&bytes)
+        .map_err(io::Error::other)?
         .parse()
         .map_err(io::Error::other)?;
     if pid == 0 {
@@ -231,5 +232,72 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         assert!(result.is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_fifo_oversized_and_special_heartbeats() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        let oversized = tmp.path().join("oversized");
+        std::fs::write(&oversized, "1".repeat(64)).unwrap();
+        assert_eq!(
+            worker(&oversized).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let target = tmp.path().join("target");
+        std::fs::write(&target, std::process::id().to_string()).unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(
+            worker(&link).unwrap_err().raw_os_error(),
+            Some(libc::ELOOP),
+            "symlink heartbeat must be rejected by O_NOFOLLOW"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            std::process::id().to_string()
+        );
+
+        let hard_target = tmp.path().join("hard_target");
+        std::fs::write(&hard_target, std::process::id().to_string()).unwrap();
+        let hard_link = tmp.path().join("hard_link");
+        std::fs::hard_link(&hard_target, &hard_link).unwrap();
+        assert_eq!(
+            worker(&hard_link).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput,
+            "hardlinked heartbeat must be rejected"
+        );
+        assert!(hard_link.exists() && hard_target.exists());
+        assert_eq!(
+            std::fs::read_to_string(&hard_target).unwrap(),
+            std::process::id().to_string()
+        );
+
+        let fifo = tmp.path().join("fifo");
+        let c_fifo = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+        let started = std::time::Instant::now();
+        assert_eq!(
+            worker(&fifo).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput,
+            "FIFO heartbeat must be rejected as non-regular file"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "health::worker must not block on a no-writer FIFO"
+        );
+
+        let dir_hb = tmp.path().join("dir_hb");
+        std::fs::create_dir(&dir_hb).unwrap();
+        assert_eq!(
+            worker(&dir_hb).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            worker(Path::new("/dev/null")).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 }

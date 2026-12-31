@@ -492,7 +492,7 @@ impl Worker {
                 }
                 // Media publication remains usable; the persisted alignment job
                 // repairs the triple before attempting recognition.
-                eprintln!("initial alignment artifacts deferred");
+                crate::worker_ops::log_raw("initial alignment artifacts deferred");
             } else {
                 sqlx::query("UPDATE rendition_alignments SET artifacts_ready=1,status=CASE WHEN ? THEN 'done' ELSE status END WHERE rendition_id=?").bind(pcm.is_some()).bind(&rendition).execute(&mut *tx).await?;
             }
