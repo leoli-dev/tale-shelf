@@ -280,7 +280,9 @@ impl Worker {
         let Some(job) = self.owned(&mut tx, id).await? else {
             return Ok(());
         };
-        if job.get::<Option<&str>, _>("control").is_some() || job.get::<bool, _>("user_paused") {
+        if job.get::<Option<&str>, _>("effective_control").is_some()
+            || job.get::<bool, _>("user_paused")
+        {
             self.boundary_in(&mut tx, id).await?;
             tx.commit().await?;
             return Ok(());
@@ -306,7 +308,7 @@ impl Worker {
         let Some(job) = self.owned(&mut tx, id).await? else {
             return Ok(());
         };
-        if job.get::<Option<&str>, _>("control") == Some("cancel")
+        if job.get::<Option<&str>, _>("effective_control") == Some("cancel")
             || job.get::<bool, _>("user_paused")
         {
             self.boundary_in(&mut tx, id).await?;
@@ -851,6 +853,11 @@ impl Worker {
         if !matches!(written, Ok(Ok(()))) {
             remove_published(&self.files, &rel);
             return self.publish_defer(id, &f, STORAGE).await;
+        }
+        #[cfg(test)]
+        if let Some(checkpoint) = &self.publication_checkpoints {
+            checkpoint.before.notify_one();
+            checkpoint.enter.notified().await;
         }
         let save: Result<SaveResult> = async {
             let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;

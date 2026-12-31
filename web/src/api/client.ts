@@ -3,6 +3,8 @@ import type { SessionContext } from './session';
 import {factoryDiagnosticMessage,parseFactoryDiagnostic,type FactoryDiagnostic} from './diagnostic.ts';
 
 const problemMessages={
+  BATCH_CONTROL_BUSY:'该批次正在处理其他操作，请稍后重试。',
+  BATCH_ORDER_BUSY:'批量任务正在加入队列，请稍后再调整顺序。',
   IMPORT_REPLACEMENTS_UNCONFIRMED:'需要替换的符号已变化，请重新核对后再确认。',
   WORKFLOW_CONNECT:'TaleShelf 服务器无法连接所选服务，请检查地址、端口和访问权限。',
   WORKFLOW_INVALID:'工作流配置不可用，请核对当前服务和授权范围。',
@@ -17,7 +19,7 @@ const problemMessages={
   READING_AI_TIMEOUT:'注音服务响应超时，本次请求仍可能计费。',
   READING_AI_LIMIT:'注音服务已限流或可用额度不足。',
   READING_AI_REQUEST:'请检查模型 ID，并确认模型支持 Chat Completions 和结构化输出。',
-  PRESET_NAME_TAKEN:"这个预设名称已经存在。",BATCH_NOTHING_TO_QUEUE:"没有需要排队的节",BATCH_LIMIT_EXCEEDED:"一次最多 2,000 节，请改为按章生成，或少选一些节。",TOO_MANY_PREVIEWS:"已有 5 段试听在生成，请稍候再试。",JOB_EXISTS:"已在队列中",NO_CHANGE:'内容没有变化',SECTION_TOO_LARGE:'每节正文不能超过五十万字',FILE_TOO_LARGE:'TXT 文件不能超过 5 MiB',INVALID_ENCODING:'所选编码无法读取这个文件，请选择其他编码',CONTENT_MISMATCH:'内容与选择的文件不一致',IMPORT_INCOMPLETE:'还有文件没有就绪',REDECODE_UNAVAILABLE:'请重新上传文件，或跳过这个文件',PAYLOAD_TOO_LARGE:'上传内容过大',PASSWORD_CHANGE_REQUIRED:'请先修改密码。',CSRF_INVALID:'会话已更新，请重新操作。',LAST_ADMIN:'必须保留一个启用的管理员。',USERNAME_EXISTS:'用户名已存在。',INVALID_CREDENTIALS:'用户名或密码错误。',VALIDATION_FAILED:'请检查输入内容。',VERSION_MISMATCH:'资料已更新，请刷新后重试。',REFERENCE_VOICE_NAME_TAKEN:'这个参考声音名称已经存在。',REFERENCE_VOICE_IN_USE:'仍有生成任务在使用这个参考声音。',REFERENCE_AUDIO_TOO_LARGE:'参考语音不能超过 50 MB。',REFERENCE_AUDIO_INVALID:'无法识别这个音频文件，请上传有效的 WAV、MP3、M4A 或 FLAC 音频。',REFERENCE_AUDIO_TOO_SHORT:'参考语音太短，请上传至少 3 秒的音频。',REFERENCE_AUDIO_TOO_LONG:'参考语音太长，请上传不超过 5 分钟的音频。',REFERENCE_VOICE_UNAVAILABLE:'参考语音存储暂不可用，请重试上传。',REFERENCE_VOICE_NOT_FOUND:'找不到参考声音，请重新选择本人的录音。',CLONE_MODEL_UNAVAILABLE:'个人声音模型未开放或已停用，请重新选择或联系管理员。',REFERENCE_VOICE_CHANGED:'参考声音内容已变化，请恢复原录音、语言和逐字稿，或取消后重新生成。',REFERENCE_VOICE_UNSUPPORTED:'所选生成来源不支持参考声音。',REFERENCE_VOICE_INELIGIBLE:'参考声音时长不满足所选生成来源的克隆要求。',STT_UNAVAILABLE:'语音识别暂不可用，可先手动输入参考文本。',FACTORY_CONFIG_TOO_LARGE:'本节的读音和停顿配置超过 16 MiB 上限，请减少规则后重试。',FACTORY_SECTION_INVALID:'本节内容不符合整节生成要求，请按位置提示修改后重试。',PROVIDER_IN_USE:'来源还有未完成或待清理的任务，请先在生成队列中处理。',KEYRING_UNAVAILABLE:'密钥存储暂时不可用。'} as const;
+  PRESET_NAME_TAKEN:"这个预设名称已经存在。",BATCH_NOTHING_TO_QUEUE:"没有需要排队的节",BATCH_LIMIT_EXCEEDED:"中文实验分句一次最多 32 节",BATCH_ADMISSION_IN_PROGRESS:"这本书已有批量任务正在加入队列，请稍候完成后再试。",TOO_MANY_PREVIEWS:"已有 5 段试听在生成，请稍候再试。",JOB_EXISTS:"已在队列中",NO_CHANGE:'内容没有变化',SECTION_TOO_LARGE:'每节正文不能超过五十万字',FILE_TOO_LARGE:'TXT 文件不能超过 5 MiB',INVALID_ENCODING:'所选编码无法读取这个文件，请选择其他编码',CONTENT_MISMATCH:'内容与选择的文件不一致',IMPORT_INCOMPLETE:'还有文件没有就绪',REDECODE_UNAVAILABLE:'请重新上传文件，或跳过这个文件',PAYLOAD_TOO_LARGE:'上传内容过大',PASSWORD_CHANGE_REQUIRED:'请先修改密码。',CSRF_INVALID:'会话已更新，请重新操作。',LAST_ADMIN:'必须保留一个启用的管理员。',USERNAME_EXISTS:'用户名已存在。',INVALID_CREDENTIALS:'用户名或密码错误。',VALIDATION_FAILED:'请检查输入内容。',VERSION_MISMATCH:'资料已更新，请刷新后重试。',REFERENCE_VOICE_NAME_TAKEN:'这个参考声音名称已经存在。',REFERENCE_VOICE_IN_USE:'仍有生成任务在使用这个参考声音。',REFERENCE_AUDIO_TOO_LARGE:'参考语音不能超过 50 MB。',REFERENCE_AUDIO_INVALID:'无法识别这个音频文件，请上传有效的 WAV、MP3、M4A 或 FLAC 音频。',REFERENCE_AUDIO_TOO_SHORT:'参考语音太短，请上传至少 3 秒的音频。',REFERENCE_AUDIO_TOO_LONG:'参考语音太长，请上传不超过 5 分钟的音频。',REFERENCE_VOICE_UNAVAILABLE:'参考语音存储暂不可用，请重试上传。',REFERENCE_VOICE_NOT_FOUND:'找不到参考声音，请重新选择本人的录音。',CLONE_MODEL_UNAVAILABLE:'个人声音模型未开放或已停用，请重新选择或联系管理员。',REFERENCE_VOICE_CHANGED:'参考声音内容已变化，请恢复原录音、语言和逐字稿，或取消后重新生成。',REFERENCE_VOICE_UNSUPPORTED:'所选生成来源不支持参考声音。',REFERENCE_VOICE_INELIGIBLE:'参考声音时长不满足所选生成来源的克隆要求。',STT_UNAVAILABLE:'语音识别暂不可用，可先手动输入参考文本。',FACTORY_CONFIG_TOO_LARGE:'本节的读音和停顿配置超过 16 MiB 上限，请减少规则后重试。',FACTORY_SECTION_INVALID:'本节内容不符合整节生成要求，请按位置提示修改后重试。',PROVIDER_IN_USE:'来源还有未完成或待清理的任务，请先在生成队列中处理。',KEYRING_UNAVAILABLE:'密钥存储暂时不可用。'} as const;
 type KnownCode = keyof typeof problemMessages;
 /** 运行时接口可能返回生成的枚举联合类型尚未收录的新值。 */
 export function knownEnum<T extends string>(value: unknown, allowed: readonly T[]): T | undefined {
@@ -25,6 +27,7 @@ export function knownEnum<T extends string>(value: unknown, allowed: readonly T[
 }
 export class ApiError extends Error {
   jobId?:string;
+  batchId?:string;
   affectedJobs?:number;
   fieldErrors:Record<string,string>={};
   verifiedProblem = false;
@@ -52,6 +55,7 @@ export function isSessionFailure(error: unknown): boolean {
 
 function errorFor(status: number, body: unknown): ApiError {
   body = typeof body === 'object' && body !== null && 'error' in body ? body.error : undefined;
+  const batchId=typeof body==='object'&&body!==null&&'batch_id' in body&&typeof body.batch_id==='string'&&body.batch_id.trim()?body.batch_id:undefined;
   const code = typeof body === 'object' && body !== null && 'code' in body ? body.code : undefined;
   const retryable = typeof body === 'object' && body !== null && 'retryable' in body && typeof body.retryable === 'boolean' ? body.retryable : undefined;
   // Backend problem messages are fixed, sanitized literals; keep one as
@@ -88,6 +92,7 @@ function errorFor(status: number, body: unknown): ApiError {
     const error=new ApiError('http', message, status, known, retryable, safeDetail);
     if(diagnostic)error.diagnostic=diagnostic;
     if(known==="JOB_EXISTS"&&typeof body==="object"&&body!==null&&"job_id" in body&&typeof body.job_id==="string")error.jobId=body.job_id;
+    error.batchId=batchId;
     if(known==="REFERENCE_VOICE_IN_USE"&&typeof body==="object"&&body!==null&&"affected_jobs" in body&&typeof body.affected_jobs==="number"&&Number.isSafeInteger(body.affected_jobs))error.affectedJobs=body.affected_jobs;
     if((status===422&&known==='VALIDATION_FAILED'||status===409&&known==='PRESET_NAME_TAKEN')&&typeof body==='object'&&body!==null&&'field_errors' in body&&Array.isArray(body.field_errors)){
       const fields:Record<string,string>=Object.create(null);
@@ -98,7 +103,9 @@ function errorFor(status: number, body: unknown): ApiError {
   }
   const message = status === 401 ? '请重新登录。' : status === 403 ? '没有权限执行此操作。' :
     status === 404 ? '找不到请求的内容。' : status === 429 ? '请求过于频繁，请稍后再试。' : '请求未完成，请稍后再试。';
-  return new ApiError('http', message, status, undefined, retryable);
+  const error=new ApiError('http', message, status, undefined, retryable);
+  error.batchId=batchId;
+  return error;
 }
 
 type RequestOptions = { keepalive?: boolean; authorizationFeedback?: 'caller'; method?: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; headers?: HeadersInit; body?: BodyInit; signal?: AbortSignal; pathParams?: Record<string, string>; query?: Record<string, string> };

@@ -179,6 +179,9 @@ pub(crate) struct Recording {
 }
 
 impl Recording {
+    pub(crate) fn cache_key(&self) -> (String, String) {
+        (self.path.clone(), self.digest.clone())
+    }
     /// 仅在准入、上传和发布时需要实际文件。
     pub async fn load(&self, files: &Files) -> Result<Vec<u8>, Fault> {
         use std::io::Read;

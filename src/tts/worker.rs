@@ -133,6 +133,7 @@ impl Worker {
         let id:Option<String>=sqlx::query_scalar("SELECT j.id FROM tts_slots j
             LEFT JOIN tts_providers p ON p.id=j.slot LEFT JOIN user_queue_state u ON u.user_id=j.owner_id
             WHERE NOT EXISTS(SELECT 1 FROM tts_quality WHERE job_id=j.id AND (batch_hold OR inflight IS NOT NULL OR j.error_code='QUALITY_UNCERTAIN'))
+            AND (j.batch_id IS NULL OR NOT EXISTS(SELECT 1 FROM tts_batches b WHERE b.id=j.batch_id AND b.pending_control IN ('cancel','pause')))
             AND ((p.enabled=1 AND p.health_status IN ('ok','unknown')) OR j.slot IS NULL)
             AND (
                 (
@@ -306,7 +307,23 @@ impl Worker {
         c: &mut sqlx::SqliteConnection,
         id: &str,
     ) -> Result<Option<sqlx::sqlite::SqliteRow>> {
-        Ok(sqlx::query("SELECT j.*,coalesce(u.paused,0) AS user_paused FROM tts_jobs j LEFT JOIN user_queue_state u ON u.user_id=j.owner_id WHERE j.id=? AND j.status='running' AND j.lease_owner=? AND j.lease_expires_at_ms>CAST(unixepoch('subsec')*1000 AS INTEGER)").bind(id).bind(&self.id).fetch_optional(c).await?)
+        // A control can commit its first page after this lease was claimed.
+        // Every dispatch, response and publication observes that intent in
+        // its own transaction, even before the cursor reaches this job.
+        Ok(sqlx::query(
+            "SELECT j.*,coalesce(u.paused,0) AS user_paused,
+                    CASE WHEN j.control='cancel' OR b.pending_control='cancel' THEN 'cancel'
+                         WHEN b.pending_control='pause' THEN 'pause'
+                         ELSE j.control END AS effective_control
+             FROM tts_jobs j LEFT JOIN user_queue_state u ON u.user_id=j.owner_id
+             LEFT JOIN tts_batches b ON b.id=j.batch_id
+             WHERE j.id=? AND j.status='running' AND j.lease_owner=?
+               AND j.lease_expires_at_ms>CAST(unixepoch('subsec')*1000 AS INTEGER)",
+        )
+        .bind(id)
+        .bind(&self.id)
+        .fetch_optional(c)
+        .await?)
     }
     async fn boundary(&self, id: &str) -> Result<bool> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -320,7 +337,7 @@ impl Worker {
         let Some(j) = self.owned(c, id).await? else {
             return Ok(false);
         };
-        let control = j.get::<Option<&str>, _>("control");
+        let control = j.get::<Option<&str>, _>("effective_control");
         let status = match control {
             Some("cancel") => Some("canceled"),
             Some("pause") => Some("paused"),

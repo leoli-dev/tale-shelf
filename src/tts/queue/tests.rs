@@ -1,3 +1,4 @@
+mod batch_interleaving;
 mod continuity;
 mod demos;
 mod factory_jobs;

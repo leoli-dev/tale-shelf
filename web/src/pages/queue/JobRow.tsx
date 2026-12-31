@@ -11,7 +11,7 @@ import type {ReturnTypeOfReorder} from '../../features/reorder/types';
 import {jobPresentation,jobProgress,type Job} from '../../features/queue/data';
 import {factoryFullRetryAllowed,factoryRetryDecision,formatDeadline,isFactoryJob} from '../../features/tts/factory';
 import './JobRow.css';
-export function JobRow({job:j,batch,health,reorder,busy,act,dropAfter=false,filtered=false,dropGroup='queue'}:{job:Job;batch?:{ordinal:number;total:number};health?:string;reorder:ReturnTypeOfReorder;busy:boolean;act:(job:Job,action:'pause'|'resume'|'cancel'|'retry'|'retry_full')=>void;dropAfter?:boolean;filtered?:boolean;dropGroup?:string}){
+export function JobRow({job:j,batch,batchTag,health,reorder,busy,act,dropAfter=false,filtered=false,dropGroup='queue'}:{job:Job;batch?:{ordinal:number;total:number};batchTag?:string;health?:string;reorder:ReturnTypeOfReorder;busy:boolean;act:(job:Job,action:'pause'|'resume'|'cancel'|'retry'|'retry_full')=>void;dropAfter?:boolean;filtered?:boolean;dropGroup?:string}){
  const player=usePlayer(),playerState=usePlayerState();
  const {queued,progress,completed,title,right,sub}=jobPresentation(j,health);
  const factory=isFactoryJob(j);
@@ -21,9 +21,9 @@ export function JobRow({job:j,batch,health,reorder,busy,act,dropAfter=false,filt
   renditionId:j.result_rendition_id,sectionId:j.section_id,title:j.section_title??j.voice_display_name,
   revisionNumber:j.revision_number??undefined,verdict:j.quality_verdict??null,warningCount:j.warning_count??null,
  }:undefined;
- return <li className={`p0-job ${reorder.active===j.id?'picked':queued&&dropAfter?'drop-after':''}`} data-job-id={j.id} data-status={j.status} data-drop-group={queued&&!filtered?dropGroup:undefined} data-drop-id={queued&&!filtered?j.id:undefined}>
+ return <li className={`p0-job ${reorder.active===j.id?'picked':queued&&dropAfter?'drop-after':''}`} data-job-id={j.id} data-batch-id={j.batch_id??undefined} data-status={j.status} data-drop-group={queued&&!filtered?dropGroup:undefined} data-drop-id={queued&&!filtered?j.id:undefined}>
  {queued&&!j.batch_id?<ReorderHandle id={j.id} title={j.section_title??'试听'} reorder={reorder} disabled={busy||filtered}/>:<span className="slot" aria-hidden="true">{j.status==='paused'?<Icon name="pause"/>:j.status==='running'?<Icon name="wave"/>:(j.section_position??0)+1}</span>}
- <span className="what"><div><QueueLinks job={j}/>{batch&&<small>批量 {batch.ordinal} / {batch.total}</small>}</div></span>
+ <span className="what"><div><QueueLinks job={j}/>{batchTag&&<span className="queue-batch-tag" data-batch-id={j.batch_id??undefined}>{batchTag}</span>}{batch&&<small>批量 {batch.ordinal} / {batch.total}</small>}</div></span>
  <span className="status"><span className="line"><span className={`s ${j.status==='paused'?'paused':completed?'done':['生成失败','来源离线','来源密钥无效'].includes(title)?'warn':''}`}>{(completed||j.status==='failed')&&<Icon name={completed?'check':'warning'}/>} {title}</span><span className="muted">{right}</span></span>{progress&&<Progress value={jobProgress(j)} label={j.section_title+(j.automatic?.finishing?' 择优进度':' 生成进度')}/>} {sub&&<small title={completed?'音频时长为成品播放长度；生成耗时按首次开始到完成计算，包含暂停和重试等待':undefined}>{sub}</small>}{!review&&(factory?(qualityTarget&&<FactoryQualityLink target={qualityTarget}/>):<QualityLink job={j}/>)}</span>
  <span className="voice" title={[j.model_display_name,j.preset_name??j.voice_display_name,j.provider_label].filter(Boolean).join(' · ')}>
   <span>{j.model_display_name||j.provider_label}</span>

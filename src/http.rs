@@ -42,10 +42,16 @@ pub(crate) async fn replay(
                     id,
                 ));
             }
-            Ok(Some((
-                row.get::<i64, _>("response_status") as u16,
-                row.get("response_body"),
-            )))
+            let status = row.get::<i64, _>("response_status");
+            if status <= 0 {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "BATCH_ADMISSION_IN_PROGRESS",
+                    "这本书已有批量任务正在加入队列，请稍候完成后再试。",
+                    id,
+                ));
+            }
+            Ok(Some((status as u16, row.get("response_body"))))
         }
     }
 }

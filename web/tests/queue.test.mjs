@@ -180,3 +180,89 @@ test('factory jobs report real phase percent and round without fake chunks',asyn
  assert.match(jobPresentation(synthesizing).sub,/第 2 轮/);
  assert.equal(jobPresentation({...updated,status:'failed',needs_disposal:true}).title,'生成失败');
 });
+
+test('batch retry notices and retryable member eligibility handle mixed failure states',async()=>{
+ const {batchAcknowledgement,batchCommandMessage,batchMemberRetryable,reconcileBatchNotice}=await import('../src/features/queue/data.ts');
+ assert.equal(batchMemberRetryable({status:'failed',quality:null}),true);
+ assert.equal(batchMemberRetryable({status:'completed',quality:null}),false);
+ assert.equal(batchMemberRetryable({status:'failed',quality:{state:'review',exhausted:false,needs_reauthorization:false}}),false);
+ assert.equal(batchMemberRetryable({status:'failed',attempt_no:1,phase:'reusable',needs_disposal:false}),true);
+ assert.equal(batchMemberRetryable({status:'failed',attempt_no:1,phase:'retired',needs_disposal:false}),true);
+ assert.equal(batchMemberRetryable({status:'failed',attempt_no:1,phase:'ready',needs_disposal:true}),false);
+ const ack=batchAcknowledgement('retry',10);
+ assert.match(ack.text,/重试失败/);
+ const partial=reconcileBatchNotice({batches:[{id:'b',active_count:5,failed:2,status:'queued'}]},'b',ack,11);
+ assert.match(partial.text,/仍有 2 节/);
+ const allRetried=batchCommandMessage({batches:[{id:'b',active_count:7,failed:0,status:'queued'}]},'b','retry');
+ assert.match(allRetried.text,/已重新加入生成队列/);
+ const noneRetried=batchCommandMessage({batches:[{id:'b',active_count:0,failed:2,status:'ended'}]},'b','retry');
+ assert.equal(noneRetried.warn,true);
+ assert.match(noneRetried.text,/仍有 2 节/);
+});
+
+test('batch retry notice does not falsely report success when all failed members are skipped alongside active jobs',async()=>{
+ const {batchAcknowledgement,captureBatchRetrySnapshot,reconcileBatchNotice,batchCommandMessage}=await import('../src/features/queue/data.ts');
+ const activeJob={id:'a1',batch_id:'b',status:'queued',updated_at_ms:50};
+ const f1={id:'f1',batch_id:'b',status:'failed',updated_at_ms:100,quality:null};
+ const f2={id:'f2',batch_id:'b',status:'failed',updated_at_ms:100,quality:null};
+ const before={paused:false,providers:[],active:[activeJob],recent:[f1,f2],batch_history:[],batches:[{id:'b',active_count:1,failed:2,status:'queued'}],order_version:'v1'};
+ const snapshot=captureBatchRetrySnapshot(before,'b');
+ const ack=batchAcknowledgement('retry',20,snapshot);
+ // Backend skipped both f1 and f2 (e.g. active duplicates / revoked auth): status and updated_at_ms unchanged.
+ const allSkipped=reconcileBatchNotice(before,'b',ack,21);
+ assert.equal(allSkipped.warn,true);
+ assert.match(allSkipped.text,/没有可直接整批重试的失败任务，仍有 2 节/);
+ // If f1 actually retried to queued and f2 remained failed, report partial retry without warning.
+ const afterPartial={...before,active:[activeJob,{...f1,status:'queued',updated_at_ms:200}],recent:[f2],batches:[{id:'b',active_count:2,failed:1,status:'queued'}]};
+ const partial=reconcileBatchNotice(afterPartial,'b',ack,22);
+ assert.equal(partial.warn,undefined);
+ assert.match(partial.text,/已重试可重试的失败任务，仍有 1 节/);
+ // Even without a pre-retry snapshot, visibly non-retryable failed members alongside active jobs warn.
+ const blockedView={...before,recent:[{...f1,attempt_no:1,phase:'ready',needs_disposal:true}],batches:[{id:'b',active_count:1,failed:1,status:'queued'}]};
+ const blockedMsg=batchCommandMessage(blockedView,'b','retry');
+ assert.equal(blockedMsg.warn,true);
+ assert.match(blockedMsg.text,/没有可直接整批重试的失败任务/);
+});
+
+test('history batch summaries explicitly associate multiple batches in the same book with their rows',async()=>{
+ const {historyBatchEntries,historyBatchTag}=await import('../src/features/queue/data.ts');
+ const jobs=[
+  {id:'j1',batch_id:'b1',status:'failed',quality:null},
+  {id:'j2',batch_id:'b2',status:'failed',attempt_no:1,phase:'ready',needs_disposal:true},
+  {id:'j3',batch_id:'b1',status:'failed',quality:{state:'review',exhausted:false,needs_reauthorization:false}},
+  {id:'j4',batch_id:null,status:'failed',quality:null},
+ ];
+ const entries=historyBatchEntries(jobs);
+ assert.deepEqual(entries,[
+  {id:'b1',shortLabel:'批次 1',total:2,retryable:1},
+  {id:'b2',shortLabel:'批次 2',total:1,retryable:0},
+ ]);
+ assert.equal(historyBatchTag(entries,'b1'),'批次 1');
+ assert.equal(historyBatchTag(entries,'b2'),'批次 2');
+ assert.equal(historyBatchTag(entries,null),undefined);
+ // Single-batch books do not need redundant per-row batch tags.
+ const single=historyBatchEntries([jobs[0]]);
+ assert.equal(historyBatchTag(single,'b1'),undefined);
+});
+
+test('history retry applies the same quality and automatic restrictions as individual jobs',async()=>{
+ const {batchMemberRetryable,historyBatchEntries}=await import('../src/features/queue/data.ts');
+ const blocked=[
+  {quality:{state:'passed',batch_hold:true}},
+  ...['missing','repeat','unavailable','reserved','invalidated'].map(state=>({quality:{state}})),
+  {automatic:{phase:'merging'}},
+ ].map((extra,i)=>({id:String(i),batch_id:'batch',status:'failed',...extra}));
+ assert.equal(blocked.some(batchMemberRetryable),false);
+ assert.equal(historyBatchEntries(blocked)[0].retryable,0);
+ assert.equal(historyBatchEntries([...blocked,{id:'retry',batch_id:'batch',status:'failed'}])[0].retryable,1);
+});
+
+test('batch resume reports members still paused after a revoked grant',async()=>{
+ const {batchCommandMessage}=await import('../src/features/queue/data.ts');
+ const view={batches:[{id:'b',active_count:2,status:'queued'}],active:[
+  {batch_id:'b',status:'queued'},{batch_id:'b',status:'paused'},{batch_id:'other',status:'paused'},
+ ]};
+ const result=batchCommandMessage(view,'b','resume');
+ assert.equal(result.warn,true);
+ assert.match(result.text,/仍有 1 节暂停.*声音授权/);
+});

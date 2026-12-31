@@ -26,7 +26,7 @@ impl Task<'_> {
         };
         // A pause may settle a paid check, a cancellation may not. While
         // the original is out, only its writer can release the provider slot.
-        let control = job.get::<Option<&str>, _>("control");
+        let control = job.get::<Option<&str>, _>("effective_control");
         let cancel = control == Some("cancel");
         let paused = control == Some("pause") || job.get::<bool, _>("user_paused");
         if (cancel || (!settling && paused))

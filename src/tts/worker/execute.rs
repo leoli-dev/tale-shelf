@@ -758,6 +758,15 @@ impl Worker {
                     .await?;
                     return Ok(());
                 }
+                #[cfg(test)]
+                if let Some(gate) = &self.boundary_gate {
+                    gate.pause_async().await;
+                }
+                // Planner and repair sends have their own transactional
+                // reservations below. Plain synthesis needs the same last gate.
+                if policy.is_none() && generation == 0 && !self.boundary(id).await? {
+                    return Ok(());
+                }
                 if let Some(policy) = &policy {
                     let mut gate = self.pool.begin_with("BEGIN IMMEDIATE").await?;
                     if !self.boundary_in(&mut gate, id).await?
@@ -901,7 +910,7 @@ impl Worker {
                         let Some(current) = self.owned(&mut tx, id).await? else {
                             return Ok(());
                         };
-                        if current.get::<Option<&str>, _>("control") == Some("cancel") {
+                        if current.get::<Option<&str>, _>("effective_control") == Some("cancel") {
                             self.boundary_in(&mut tx, id).await?;
                             tx.commit().await?;
                             return Ok(());
@@ -1019,7 +1028,7 @@ impl Worker {
                 return Ok(());
             };
             if policy.is_some() {
-                if current.get::<Option<&str>, _>("control") == Some("cancel") {
+                if current.get::<Option<&str>, _>("effective_control") == Some("cancel") {
                     self.boundary_in(&mut tx, id).await?;
                     tx.commit().await?;
                     return Ok(());
@@ -1049,7 +1058,7 @@ impl Worker {
             if generation > 0 {
                 // A pause stops the next dispatch. Settle this paid response
                 // before applying it, but never retain a canceled result.
-                if current.get::<Option<&str>, _>("control") == Some("cancel") {
+                if current.get::<Option<&str>, _>("effective_control") == Some("cancel") {
                     self.boundary_in(&mut tx, id).await?;
                     tx.commit().await?;
                     return Ok(());
@@ -1152,7 +1161,7 @@ impl Worker {
                         | AdapterError::Unavailable(_)
                         | AdapterError::BadResponse(_)
                 ) && !sqlx::query_scalar::<_,bool>("SELECT planner_sends>=(CASE WHEN qwen_split THEN 1 ELSE 3 END) FROM tts_job_chunks WHERE job_id=? AND ordinal=?").bind(id).bind(ord).fetch_one(&mut *tx).await?
-                 && j.get::<Option<&str>, _>("control") != Some("cancel")
+                 && j.get::<Option<&str>, _>("effective_control") != Some("cancel")
                 {
                     Self::hold_send(&mut tx, id).await?;
                     tx.commit().await?;
@@ -1248,7 +1257,7 @@ impl Worker {
             (status, next)
         };
         // A control issued during the request wins over retry/provider handling.
-        let explicit = j.get::<Option<&str>, _>("control");
+        let explicit = j.get::<Option<&str>, _>("effective_control");
         let status = match explicit {
             Some("cancel") => "canceled",
             Some("pause") => "paused",

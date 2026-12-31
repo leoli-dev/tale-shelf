@@ -32,7 +32,7 @@ async fn standalone_order_preserves_sparse_and_tied_slots_priority_and_claims() 
         let [a, batch1, paused, foreign, batch2, b, high] = jobs.as_slice() else {
             unreachable!()
         };
-        sqlx::query("INSERT INTO tts_batches SELECT 'batch',owner_id,book_id,'排序',1 FROM tts_jobs WHERE id=?")
+        sqlx::query("INSERT INTO tts_batches(id,owner_id,book_id,label,created_at_ms) SELECT 'batch',owner_id,book_id,'排序',1 FROM tts_jobs WHERE id=?")
             .bind(a).execute(&f.w.pool).await.unwrap();
         sqlx::query("INSERT INTO users(id,username,username_normalized,display_name,password_hash,role,active,must_change_password,created_at_ms,updated_at_ms) SELECT 'foreign','foreign','foreign','Foreign',password_hash,role,active,must_change_password,created_at_ms,updated_at_ms FROM users WHERE id=?")
             .bind(&f.user).execute(&f.w.pool).await.unwrap();
@@ -191,7 +191,7 @@ async fn standalone_order_preserves_returning_slots_and_only_changes_ranks() {
             .execute(&f.w.pool)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO tts_batches SELECT 'returning-batch',owner_id,book_id,'返回顺序',1 FROM tts_jobs WHERE id=?")
+        sqlx::query("INSERT INTO tts_batches(id,owner_id,book_id,label,created_at_ms) SELECT 'returning-batch',owner_id,book_id,'返回顺序',1 FROM tts_jobs WHERE id=?")
             .bind(&a).execute(&f.w.pool).await.unwrap();
         for (ordinal, id) in [&returning, &later].iter().enumerate() {
             sqlx::query(

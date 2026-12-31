@@ -3787,3 +3787,534 @@ async fn factory_reading_phonetic_null_matches_omission_and_historical_rows() {
         assert_eq!(t.count("tts_jobs").await, before);
     }
 }
+
+#[tokio::test]
+async fn factory_batch_2163_auto_split_preflight_order_and_mixed_retry() {
+    let mut t = Trial::new().await;
+    let book: String = sqlx::query_scalar("SELECT id FROM books LIMIT 1")
+        .fetch_one(&t.f.w.pool)
+        .await
+        .unwrap();
+    let chapter: String = sqlx::query_scalar("SELECT id FROM chapters WHERE book_id=? LIMIT 1")
+        .bind(&book)
+        .fetch_one(&t.f.w.pool)
+        .await
+        .unwrap();
+    // Bulk-create 2,163 sections cleanly in one transaction so deferred FKs resolve.
+    let mut seed_tx = t.f.w.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    sqlx::query("DELETE FROM sections WHERE chapter_id=?")
+        .bind(&chapter)
+        .execute(&mut *seed_tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<2162)
+         INSERT INTO sections(id,chapter_id,title,position,current_revision_id,created_at_ms,updated_at_ms)
+         SELECT printf('fac-s-%04d',n.x),?,printf('第%d节',n.x+1),n.x,printf('fac-r-%04d',n.x),1,1 FROM n",
+    )
+    .bind(&chapter)
+    .execute(&mut *seed_tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<2162)
+         INSERT INTO section_revisions(id,section_id,number,text,char_count,sha256,origin,created_by,created_at_ms)
+         SELECT printf('fac-r-%04d',n.x),printf('fac-s-%04d',n.x),1,'甲乙丙丁',4,?,'paste',?,1 FROM n",
+    )
+    .bind("0".repeat(64))
+    .bind(&t.f.user)
+    .execute(&mut *seed_tx)
+    .await
+    .unwrap();
+    seed_tx.commit().await.unwrap();
+    let input = json!({
+        "scope": {"kind": "book"},
+        "skip_existing": true,
+        "model_id": t.model,
+        "reference_voice_id": t.reference,
+        "options": {"speed": 1.0}
+    });
+    // 1. Invalid Factory text at section #2,050 fails in preflight with ZERO dirty rows.
+    sqlx::query("UPDATE section_revisions SET text='甲乙[丙' WHERE id='fac-r-2050'")
+        .execute(&t.f.w.pool)
+        .await
+        .unwrap();
+    let (status, bad) = t
+        .http
+        .call_key(
+            "POST",
+            &format!("/books/{book}/generate-batch"),
+            "fac-2163-preflight-fail",
+            &[],
+            input.clone(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+    assert_eq!(bad["error"]["code"], "FACTORY_SECTION_INVALID");
+    assert_eq!(bad["error"]["diagnostic"]["section_id"], "fac-s-2050");
+    assert_eq!(bad["error"]["diagnostic"]["revision_id"], "fac-r-2050");
+    assert_eq!(t.count("tts_batches").await, 0);
+    assert_eq!(t.count("tts_jobs").await, 0);
+
+    // 2. Fix section #2,050: preview returns 2,163, single POST auto-splits 2,000 + 163.
+    sqlx::query("UPDATE section_revisions SET text='甲乙丙丁' WHERE id='fac-r-2050'")
+        .execute(&t.f.w.pool)
+        .await
+        .unwrap();
+    let (status, preview) = t
+        .http
+        .call_key(
+            "POST",
+            &format!("/books/{book}/generate-batch/preview"),
+            "fac-2163-preview",
+            &[],
+            input.clone(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["will_queue"], 2163);
+
+    let chunk_sizes = std::sync::Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
+    let record = chunk_sizes.clone();
+    let _hook = crate::tts::queue::batches::test_hooks::install(
+        "fac-2163-submit",
+        std::sync::Arc::new(move |ev| {
+            record.lock().unwrap().push(ev.inserted_in_tx);
+            Box::pin(async { crate::tts::queue::batches::test_hooks::HookAction::Continue })
+        }),
+    );
+    let (status, submitted) = t
+        .http
+        .call_key(
+            "POST",
+            &format!("/books/{book}/generate-batch"),
+            "fac-2163-submit",
+            &[],
+            input,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{submitted}");
+    assert_eq!(submitted["queued"], 2163);
+    assert_eq!(submitted["chunks"], 2);
+    assert_eq!(*chunk_sizes.lock().unwrap(), vec![2000, 163]);
+    assert_eq!(t.count("tts_batches").await, 1);
+    assert_eq!(t.count("tts_jobs").await, 2163);
+    let batch = submitted["batch_id"].as_str().unwrap().to_owned();
+    let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT id, batch_ordinal, queue_rank FROM tts_jobs WHERE batch_id=? ORDER BY batch_ordinal",
+    )
+    .bind(&batch)
+    .fetch_all(&t.f.w.pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2163);
+    for (i, (_, ord, rank)) in rows.iter().enumerate() {
+        assert_eq!(*ord, i as i64);
+        assert_eq!(*rank, rows[0].2 + i as i64);
+    }
+
+    // 3. Large queue reorder (>64 KiB payload) succeeds with 200 OK instead of 413.
+    let standalone = t.f.add("独立前置任务").await;
+    let (_, q_before) = t.http.call("GET", "/queue", None, Value::Null).await;
+    let order_version = q_before["order_version"].as_str().unwrap().to_owned();
+    let mut new_order = vec![standalone.clone()];
+    new_order.extend(rows.iter().map(|(id, _, _)| id.clone()));
+    let order_body = json!({
+        "scope": "units",
+        "expected_order": order_version,
+        "job_ids": new_order,
+    });
+    assert!(order_body.to_string().len() > 64 * 1024);
+    let (status, q_after) = t.http.call("PUT", "/queue/order", None, order_body).await;
+    assert_eq!(status, StatusCode::OK, "{q_after}");
+    assert_eq!(q_after["active"][0]["id"], standalone);
+    assert_eq!(q_after["active"][1]["id"], rows[0].0);
+
+    // 4. Unified /batches/{id}/retry handles mixed Factory failures across >24h retention.
+    let now = crate::auth::now_ms();
+    let old_finished = now - 3 * 86_400_000;
+    sqlx::query("UPDATE tts_jobs SET status='completed',finished_at_ms=? WHERE batch_id=?")
+        .bind(old_finished)
+        .bind(&batch)
+        .execute(&t.f.w.pool)
+        .await
+        .unwrap();
+    let j_reusable = &rows[0].0;
+    let j_expired = &rows[1].0;
+    let j_retired = &rows[2].0;
+    let j_oversize = &rows[3].0;
+    let j_dup = &rows[4].0;
+    for id in [j_reusable, j_expired, j_retired, j_oversize, j_dup] {
+        sqlx::query("UPDATE tts_jobs SET status='failed',error_code='FACTORY_QUALITY',error_message='失败',finished_at_ms=? WHERE id=?")
+            .bind(old_finished)
+            .bind(id)
+            .execute(&t.f.w.pool)
+            .await
+            .unwrap();
+    }
+    let parent_reusable: String =
+        sqlx::query_scalar("SELECT task_id FROM tts_factory_attempts WHERE job_id=? AND current=1")
+            .bind(j_reusable)
+            .fetch_one(&t.f.w.pool)
+            .await
+            .unwrap();
+    sqlx::query("UPDATE tts_factory_attempts SET phase='reusable',expected_sha256='req-sha',request_sha256='req-sha',reuse_until_ms=?,reclaim_after_ms=? WHERE job_id=? AND current=1")
+        .bind(now + 3_600_000).bind(now + 3_600_000).bind(j_reusable)
+        .execute(&t.f.w.pool).await.unwrap();
+    sqlx::query("UPDATE tts_factory_attempts SET phase='reusable',expected_sha256='req-sha',request_sha256='req-sha',reuse_until_ms=?,reclaim_after_ms=? WHERE job_id=? AND current=1")
+        .bind(now - 1000).bind(now - 1000).bind(j_expired)
+        .execute(&t.f.w.pool).await.unwrap();
+    sqlx::query("UPDATE tts_factory_attempts SET phase='retired' WHERE job_id=? AND current=1")
+        .bind(j_retired)
+        .execute(&t.f.w.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE tts_factory_attempts SET phase='ready',expected_sha256='req-sha',request_sha256='req-sha',resource_id='res-1',failure_code='FACTORY_OVERSIZE' WHERE job_id=? AND current=1")
+        .bind(j_oversize).execute(&t.f.w.pool).await.unwrap();
+    sqlx::query("UPDATE tts_factory_attempts SET phase='retired' WHERE job_id=? AND current=1")
+        .bind(j_dup)
+        .execute(&t.f.w.pool)
+        .await
+        .unwrap();
+    // Create an active duplicate Factory job for j_dup's section so j_dup must be skipped.
+    let (status, _) = t
+        .http
+        .call_key(
+            "POST",
+            "/sections/fac-s-0004/generate",
+            "dup-single-fac",
+            &[],
+            json!({
+                "model_id": t.model,
+                "reference_voice_id": t.reference,
+                "options": {"speed": 1.0}
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, retried) = t
+        .http
+        .call(
+            "POST",
+            &format!("/batches/{batch}/retry"),
+            None,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{retried}");
+    assert_eq!(t.f.status(j_reusable).await, "queued");
+    assert_eq!(t.f.status(j_expired).await, "queued");
+    assert_eq!(t.f.status(j_retired).await, "queued");
+    assert_eq!(t.f.status(j_oversize).await, "failed");
+    assert_eq!(t.f.status(j_dup).await, "failed");
+    // Reusable failure took Tier 1 (retry_of preserved); expired & retired took Tier 2 (retry_full, retry_of NULL).
+    let a_reusable = t.attempt(j_reusable).await;
+    assert_eq!(a_reusable.get::<i64, _>("attempt_no"), 2);
+    assert_eq!(
+        a_reusable.get::<Option<String>, _>("retry_of").as_deref(),
+        Some(parent_reusable.as_str())
+    );
+    let a_expired = t.attempt(j_expired).await;
+    assert_eq!(a_expired.get::<i64, _>("attempt_no"), 2);
+    assert!(a_expired.get::<Option<String>, _>("retry_of").is_none());
+    let a_retired = t.attempt(j_retired).await;
+    assert_eq!(a_retired.get::<i64, _>("attempt_no"), 2);
+    assert!(a_retired.get::<Option<String>, _>("retry_of").is_none());
+    assert_eq!(retried["batches"][0]["id"], batch);
+    assert_eq!(retried["batches"][0]["active_count"], 3);
+    assert_eq!(retried["batches"][0]["failed"], 2);
+}
+
+#[tokio::test]
+async fn factory_batch_mid_flight_2050_invalid_frozen_recovery_and_partial_error_replay() {
+    // Part A: Editing section #2050 to a new Factory-invalid revision after chunk 1
+    // still completes chunk 2 cleanly using the frozen revision from tx1.
+    let mut t = Trial::new().await;
+    let book: String = sqlx::query_scalar("SELECT id FROM books LIMIT 1")
+        .fetch_one(&t.f.w.pool)
+        .await
+        .unwrap();
+    let chapter: String = sqlx::query_scalar("SELECT id FROM chapters WHERE book_id=? LIMIT 1")
+        .bind(&book)
+        .fetch_one(&t.f.w.pool)
+        .await
+        .unwrap();
+    let mut seed_tx = t.f.w.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    sqlx::query("DELETE FROM sections WHERE chapter_id=?")
+        .bind(&chapter)
+        .execute(&mut *seed_tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<2162)
+         INSERT INTO sections(id,chapter_id,title,position,current_revision_id,created_at_ms,updated_at_ms)
+         SELECT printf('fac2-s-%04d',n.x),?,printf('第%d节',n.x+1),n.x,printf('fac2-r-%04d',n.x),1,1 FROM n",
+    )
+    .bind(&chapter)
+    .execute(&mut *seed_tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<2162)
+         INSERT INTO section_revisions(id,section_id,number,text,char_count,sha256,origin,created_by,created_at_ms)
+         SELECT printf('fac2-r-%04d',n.x),printf('fac2-s-%04d',n.x),1,'甲乙丙丁',4,?,'paste',?,1 FROM n",
+    )
+    .bind("0".repeat(64))
+    .bind(&t.f.user)
+    .execute(&mut *seed_tx)
+    .await
+    .unwrap();
+    seed_tx.commit().await.unwrap();
+
+    let input = json!({
+        "scope": {"kind": "book"},
+        "skip_existing": false,
+        "model_id": t.model,
+        "reference_voice_id": t.reference,
+        "options": {"speed": 1.0}
+    });
+    let pool_a = t.f.w.pool.clone();
+    let user_a = t.f.user.clone();
+    {
+        let _hook = crate::tts::queue::batches::test_hooks::install(
+            "fac-2050-new-rev-invalid",
+            std::sync::Arc::new(move |ev| {
+                let pool = pool_a.clone();
+                let user = user_a.clone();
+                Box::pin(async move {
+                    if ev.chunk_index == 0 {
+                        sqlx::query(
+                            "INSERT INTO section_revisions(id,section_id,number,text,char_count,sha256,origin,created_by,created_at_ms)
+                             VALUES('fac2-r-2050-bad','fac2-s-2050',2,'甲乙[丙',4,?,'paste',?,2)",
+                        )
+                        .bind("1".repeat(64))
+                        .bind(&user)
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                        sqlx::query("UPDATE sections SET current_revision_id='fac2-r-2050-bad' WHERE id='fac2-s-2050'")
+                            .execute(&pool)
+                            .await
+                            .unwrap();
+                    }
+                    crate::tts::queue::batches::test_hooks::HookAction::Continue
+                })
+            }),
+        );
+        let (status, ok_body) = t
+            .http
+            .call_key(
+                "POST",
+                &format!("/books/{book}/generate-batch"),
+                "fac-2050-new-rev-invalid",
+                &[],
+                input.clone(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{ok_body}");
+        assert_eq!(ok_body["queued"], 2163);
+        assert_eq!(ok_body["chunks"], 2);
+        let rev_2050: String = sqlx::query_scalar(
+            "SELECT section_revision_id FROM tts_jobs WHERE batch_id=? AND section_id='fac2-s-2050'",
+        )
+        .bind(ok_body["batch_id"].as_str().unwrap())
+        .fetch_one(&t.f.w.pool)
+        .await
+        .unwrap();
+        assert_eq!(rev_2050, "fac2-r-2050");
+    }
+
+    // Part B: Unrecoverable deterministic 422 on chunk 2 (mutating the frozen revision
+    // row itself after chunk 1 commits) finalizes chunk 1, persists a replayable 422
+    // containing batch_id, and replaying with skip_existing=false NEVER duplicates jobs.
+    let mut t2 = Trial::new().await;
+    let book2: String = sqlx::query_scalar("SELECT id FROM books LIMIT 1")
+        .fetch_one(&t2.f.w.pool)
+        .await
+        .unwrap();
+    let chapter2: String = sqlx::query_scalar("SELECT id FROM chapters WHERE book_id=? LIMIT 1")
+        .bind(&book2)
+        .fetch_one(&t2.f.w.pool)
+        .await
+        .unwrap();
+    let mut seed_tx2 = t2.f.w.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    sqlx::query("DELETE FROM sections WHERE chapter_id=?")
+        .bind(&chapter2)
+        .execute(&mut *seed_tx2)
+        .await
+        .unwrap();
+    sqlx::query(
+        "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<2162)
+         INSERT INTO sections(id,chapter_id,title,position,current_revision_id,created_at_ms,updated_at_ms)
+         SELECT printf('fac3-s-%04d',n.x),?,printf('第%d节',n.x+1),n.x,printf('fac3-r-%04d',n.x),1,1 FROM n",
+    )
+    .bind(&chapter2)
+    .execute(&mut *seed_tx2)
+    .await
+    .unwrap();
+    sqlx::query(
+        "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<2162)
+         INSERT INTO section_revisions(id,section_id,number,text,char_count,sha256,origin,created_by,created_at_ms)
+         SELECT printf('fac3-r-%04d',n.x),printf('fac3-s-%04d',n.x),1,'甲乙丙丁',4,?,'paste',?,1 FROM n",
+    )
+    .bind("0".repeat(64))
+    .bind(&t2.f.user)
+    .execute(&mut *seed_tx2)
+    .await
+    .unwrap();
+    seed_tx2.commit().await.unwrap();
+
+    let input2 = json!({
+        "scope": {"kind": "book"},
+        "skip_existing": false,
+        "model_id": t2.model,
+        "reference_voice_id": t2.reference,
+        "options": {"speed": 1.0}
+    });
+    let pool_b = t2.f.w.pool.clone();
+    let key_b = "fac-2050-corrupt-partial";
+    let (status, err_body) = {
+        let _hook = crate::tts::queue::batches::test_hooks::install(
+            key_b,
+            std::sync::Arc::new(move |ev| {
+                let pool = pool_b.clone();
+                Box::pin(async move {
+                    if ev.chunk_index == 0 {
+                        sqlx::query(
+                            "UPDATE section_revisions SET text='甲乙[丙' WHERE id='fac3-r-2050'",
+                        )
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                    }
+                    crate::tts::queue::batches::test_hooks::HookAction::Continue
+                })
+            }),
+        );
+        t2.http
+            .call_key(
+                "POST",
+                &format!("/books/{book2}/generate-batch"),
+                key_b,
+                &[],
+                input2.clone(),
+            )
+            .await
+    };
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err_body}");
+    assert_eq!(err_body["error"]["code"], "FACTORY_SECTION_INVALID");
+    assert_eq!(err_body["error"]["diagnostic"]["section_id"], "fac3-s-2050");
+    let partial_batch_id = err_body["error"]["batch_id"]
+        .as_str()
+        .expect("partial 422 must include committed batch_id")
+        .to_owned();
+    assert_eq!(t2.count("tts_batches").await, 1);
+    assert_eq!(t2.count("tts_jobs").await, 2000);
+    let state: String = sqlx::query_scalar("SELECT admission_state FROM tts_batches WHERE id=?")
+        .bind(&partial_batch_id)
+        .fetch_one(&t2.f.w.pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "committed");
+    // Replaying with the same key and skip_existing=false MUST replay the persisted 422
+    // with batch_id and create ZERO duplicate jobs, even if chunk 1 jobs already finished.
+    sqlx::query("UPDATE tts_jobs SET status='completed',finished_at_ms=1 WHERE batch_id=?")
+        .bind(&partial_batch_id)
+        .execute(&t2.f.w.pool)
+        .await
+        .unwrap();
+    let (replay_status, replay_body) = t2
+        .http
+        .call_key(
+            "POST",
+            &format!("/books/{book2}/generate-batch"),
+            key_b,
+            &[],
+            input2.clone(),
+        )
+        .await;
+    assert_eq!(
+        replay_status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{replay_body}"
+    );
+    assert_eq!(replay_body, err_body);
+    assert_eq!(t2.count("tts_batches").await, 1);
+    assert_eq!(t2.count("tts_jobs").await, 2000);
+    // Reusing the same key with a different request body is rejected with IDEMPOTENCY_KEY_REUSED.
+    let mut changed = input2;
+    changed["skip_existing"] = json!(true);
+    let (reused_status, reused_body) = t2
+        .http
+        .call_key(
+            "POST",
+            &format!("/books/{book2}/generate-batch"),
+            key_b,
+            &[],
+            changed,
+        )
+        .await;
+    assert_eq!(
+        reused_status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{reused_body}"
+    );
+    assert_eq!(reused_body["error"]["code"], "IDEMPOTENCY_KEY_REUSED");
+}
+
+#[tokio::test]
+async fn factory_batch_pending_control_fences_claimed_post_and_final_publication() {
+    use crate::tts::worker::{PublicationCheckpoints, TestGate};
+    use std::sync::Arc;
+    for (action, expected) in [("cancel", "canceled"), ("pause", "paused")] {
+        for publishing in [false, true] {
+            let mut t = Trial::new().await;
+            let gate = Arc::new(TestGate::new());
+            let checkpoint = Arc::new(PublicationCheckpoints::default());
+            let (id, ready) = if publishing {
+                let (id, ready, docs, mp3) = ready_job(&mut t).await;
+                t.f.w.publication_checkpoints = Some(checkpoint.clone());
+                (id, Some((ready, docs, mp3)))
+            } else {
+                gate.arm();
+                t.f.w.boundary_gate = Some(gate.clone());
+                (t.add().await, None)
+            };
+            let batch = t.f.seed_control_tail(&id).await;
+            let worker = t.f.w.clone();
+            assert_eq!(worker.claim().await.unwrap().as_deref(), Some(id.as_str()));
+            let job = id.clone();
+            let handle = tokio::spawn(async move { worker.execute(&job).await.unwrap() });
+            tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                if let Some((ready, docs, mp3)) = &ready {
+                    t.reply_ready_lookup(ready).await;
+                    t.reply_resources(ready, mp3, docs).await;
+                    checkpoint.before.notified().await;
+                } else {
+                    gate.entered().await;
+                }
+            })
+            .await
+            .unwrap();
+            t.f.interrupt_control(&mut t.http, &batch, action).await;
+            assert_eq!(t.f.status(&id).await, "running");
+            checkpoint.enter.notify_one();
+            gate.release();
+            tokio::time::timeout(std::time::Duration::from_secs(8), handle)
+                .await
+                .unwrap()
+                .unwrap();
+            t.server.empty();
+            assert_eq!(t.f.status(&id).await, expected);
+            if !publishing {
+                assert_eq!(t.attempt(&id).await.get::<i64, _>("dispatch"), 0);
+            }
+            assert_eq!(t.count("tts_factory_reports").await, 0);
+            assert_eq!(t.count("audio_renditions").await, 0);
+            assert!(stage_debris(&t).is_empty());
+            t.f.w.recover().await.unwrap();
+            assert_eq!(t.f.status(&id).await, expected);
+        }
+    }
+}

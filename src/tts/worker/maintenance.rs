@@ -25,6 +25,9 @@ impl Worker {
         sqlx::query("UPDATE tts_jobs SET status=CASE control WHEN 'cancel' THEN 'canceled' WHEN 'pause' THEN 'paused' ELSE 'queued' END,finished_at_ms=CASE WHEN control='cancel' THEN ? ELSE NULL END,chunks_total=CASE WHEN control='cancel' THEN 0 ELSE chunks_total END,chunks_done=CASE WHEN control='cancel' THEN 0 ELSE chunks_done END,chars_total=CASE WHEN control='cancel' THEN 0 ELSE chars_total END,chars_done=CASE WHEN control='cancel' THEN 0 ELSE chars_done END,control=NULL,lease_owner=NULL,lease_expires_at_ms=NULL,updated_at_ms=? WHERE status='running' AND lease_expires_at_ms<=?").bind(now).bind(now).bind(now).execute(&mut *tx).await?;
         sqlx::query("UPDATE tts_jobs SET status='paused',error_code='QUALITY_UNCERTAIN',error_message='请重新确认修复费用' WHERE status IN ('queued','retry_wait') AND EXISTS(SELECT 1 FROM tts_quality WHERE job_id=tts_jobs.id AND (inflight IS NOT NULL OR tts_jobs.error_code='QUALITY_UNCERTAIN'))").execute(&mut *tx).await?;
         tx.commit().await?;
+        crate::tts::queue::batches::drain_pending_controls(&self.pool, &self.files)
+            .await
+            .map_err(|e| format!("batch control recovery failed: {}", e.code()))?;
         Ok(())
     }
     pub async fn health(&self) -> Result<()> {
@@ -84,6 +87,18 @@ impl Worker {
         // Keep section history and entire inactive batches for thirty days.
         // Non-section jobs retain their original seven-day policy.
         let mut retention = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        // Settle crashed admitting batches older than 24 hours so they release
+        // book admission locks, idempotency keys, frozen plans and reserved queue ranks.
+        sqlx::query(
+            "UPDATE tts_batches
+             SET admission_state='committed', idempotency_key=NULL, reserved_rank_end=NULL,
+                 frozen_plan_json=NULL, updated_at_ms=?1
+             WHERE admission_state='admitting' AND coalesce(updated_at_ms, created_at_ms)<?2",
+        )
+        .bind(now)
+        .bind(now - 86_400_000)
+        .execute(&mut *retention)
+        .await?;
         // A local receive limit can leave a failed job with an unpublished
         // resource. Keep that job (and its batch) until explicit disposal.
         sqlx::query(
@@ -95,21 +110,35 @@ impl Worker {
               AND finished_at_ms<CASE WHEN kind='section' THEN ?1 ELSE ?2 END
               AND id NOT IN (SELECT id FROM unpublished)
               AND (batch_id IS NULL OR batch_id IN (
-                  SELECT batch_id FROM tts_jobs WHERE batch_id IS NOT NULL
-                  GROUP BY batch_id HAVING sum(status IN ('queued','running','paused','retry_wait'))=0
-                  AND max(finished_at_ms)<?1 AND batch_id NOT IN (
+                  SELECT j2.batch_id FROM tts_jobs j2
+                  JOIN tts_batches b ON b.id=j2.batch_id
+                  WHERE j2.batch_id IS NOT NULL AND b.admission_state<>'admitting'
+                  GROUP BY j2.batch_id HAVING sum(j2.status IN ('queued','running','paused','retry_wait'))=0
+                  AND max(j2.finished_at_ms)<?1 AND j2.batch_id NOT IN (
                       SELECT batch_id FROM unpublished WHERE batch_id IS NOT NULL)))",
         )
         .bind(now - 30 * 86_400_000)
         .bind(now - 7 * 86_400_000)
         .execute(&mut *retention)
         .await?;
-        sqlx::query("DELETE FROM tts_batches WHERE NOT EXISTS(SELECT 1 FROM tts_jobs WHERE batch_id=tts_batches.id)").execute(&mut *retention).await?;
+        sqlx::query(
+            "DELETE FROM tts_batches
+             WHERE admission_state<>'admitting'
+               AND NOT EXISTS(SELECT 1 FROM tts_jobs WHERE batch_id=tts_batches.id)",
+        )
+        .execute(&mut *retention)
+        .await?;
+        // A pause or resumed admission can extend the checkpoint past the
+        // original key TTL. Settle and expire under the same writer lock.
+        sqlx::query(
+            "DELETE FROM idempotency_keys WHERE created_at_ms<? AND NOT EXISTS(
+                SELECT 1 FROM tts_batches b WHERE b.owner_id=idempotency_keys.user_id
+                  AND b.idempotency_key=idempotency_keys.key AND b.admission_state='admitting')",
+        )
+        .bind(now - 86_400_000)
+        .execute(&mut *retention)
+        .await?;
         retention.commit().await?;
-        sqlx::query("DELETE FROM idempotency_keys WHERE created_at_ms<?")
-            .bind(now - 86_400_000)
-            .execute(&self.pool)
-            .await?;
         let report = self
             .files
             .drain_deletions(&self.pool)

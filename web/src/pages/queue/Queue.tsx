@@ -10,7 +10,7 @@ import {createPortal} from 'react-dom';
 import type {RouteProps} from '../../routes';
 import {ApiError} from '../../api/client';
 import {useQueue} from '../../features/queue/QueueProvider';
-import {resumeWarning,batchAcknowledgement,reconcileBatchNotice,type BatchCommandNotice,compareHistoryVersion,queueFilters,queueView,queueJobs,batchJobs,providerHealth,visibleDropAfter,type Job} from '../../features/queue/data';
+import {resumeWarning,batchAcknowledgement,captureBatchRetrySnapshot,reconcileBatchNotice,type BatchAction,type BatchCommandNotice,compareHistoryVersion,queueFilters,queueView,queueJobs,batchJobs,providerHealth,visibleDropAfter,type Job} from '../../features/queue/data';
 import {useReorder} from '../../features/reorder/useReorder';
 import {json,message} from '../../features/library/data';
 import {Button} from '../../ui/Button';
@@ -44,14 +44,18 @@ export function Queue({api,headerActions,actor}:RouteProps){
  const jobs=view?queueJobs(view):new Map<string,Job>();
  const [batchMessages,setBatchMessages]=useState<Record<string,BatchCommandNotice>>({});
  const [controlledJobs,setControlledJobs]=useState<Set<string>>(new Set());
- useEffect(()=>{if(!readView)return;setBatchMessages(previous=>{let changed=false;const next={...previous};for(const [id,result] of Object.entries(previous)){const current=reconcileBatchNotice(readView,id,result,readVersion);if(current.text!==result.text||current.pending!==result.pending){next[id]=current;changed=true;}}return changed?next:previous;});},[readView,readVersion]);
+ useEffect(()=>{if(!readView)return;setBatchMessages(previous=>{let changed=false;const next={...previous};for(const [id,result] of Object.entries(previous)){const current=reconcileBatchNotice(readView,id,result,readVersion);if(current.text!==result.text||current.pending!==result.pending||current.warn!==result.warn){next[id]=current;changed=true;}}return changed?next:previous;});},[readView,readVersion]);
  const batchPositions=new Map(view?.batches.flatMap(batch=>batch.job_ids.map((id,index)=>[id,{ordinal:index+1,total:batch.total}] as const))??[]);
  const active=(view?.active??[]).filter(j=>matches(j)||!!j.batch_id&&visibleBatches.has(j.batch_id));
  const jOrdinal=(j:Job)=>batchPositions.get(j.id)?.ordinal??0;
- const movableBatch=(id:string)=>{const members=active.filter(j=>j.batch_id===id);const same=active.filter(j=>j.priority===members[0]?.priority),indices=same.flatMap((j,i)=>j.batch_id===id?[i]:[]),contiguous=!!indices.length&&indices.at(-1)!-indices[0]+1===indices.length;const canonical=members.every((j,i)=>i===0||jOrdinal(members[i-1])<jOrdinal(j));return contiguous&&canonical&&members.length>0&&members.every(j=>['queued','retry_wait'].includes(j.status)&&!j.control)&&new Set(members.map(j=>j.priority)).size===1;};
+ const movableCache=new Map<string,boolean>();
+ const movableBatch=(id:string)=>{const cached=movableCache.get(id);if(cached!==undefined)return cached;const members=active.filter(j=>j.batch_id===id);const same=active.filter(j=>j.priority===members[0]?.priority),indices=same.flatMap((j,i)=>j.batch_id===id?[i]:[]),contiguous=!!indices.length&&indices.at(-1)!-indices[0]+1===indices.length;const canonical=members.every((j,i)=>i===0||jOrdinal(members[i-1])<jOrdinal(j));const result=contiguous&&canonical&&members.length>0&&members.every(j=>['queued','retry_wait'].includes(j.status)&&!j.control)&&new Set(members.map(j=>j.priority)).size===1;movableCache.set(id,result);return result;};
  const eligible=active.filter(j=>['queued','retry_wait'].includes(j.status)&&!j.control&&(!j.batch_id||movableBatch(j.batch_id)));
  const units=[...new Set(eligible.map(j=>j.batch_id??j.id))];
- const unitJobs=(id:string)=>eligible.filter(j=>(j.batch_id??j.id)===id).sort((a,b)=>jOrdinal(a)-jOrdinal(b));
+ const unitJobMap=new Map<string,Job[]>();
+ for(const job of eligible){const key=job.batch_id??job.id;let list=unitJobMap.get(key);if(!list){list=[];unitJobMap.set(key,list);}list.push(job);}
+ for(const list of unitJobMap.values())if(list.length>1)list.sort((a,b)=>jOrdinal(a)-jOrdinal(b));
+ const unitJobs=(id:string)=>unitJobMap.get(id)??[];
  const priorityGroups=[...new Set(eligible.map(j=>j.priority))].sort((a,b)=>b-a).map(priority=>({id:'queue-'+priority,items:units.filter(id=>unitJobs(id)[0].priority===priority)}));
  const scopeKey=tab+'|'+book+'|'+chapter;
 
@@ -82,18 +86,23 @@ export function Queue({api,headerActions,actor}:RouteProps){
 
 
 
- async function controlBatch(id:string,action:'pause'|'resume'|'cancel') {
+ async function controlBatch(id:string,action:BatchAction) {
   if(busy)return;
-  const submittedRead=readSerial();setBusy(true);setInFlightBatches(ids=>new Set([...ids,id]));
+  const submittedRead=readSerial(),retryBefore=action==='retry'?captureBatchRetrySnapshot(view,id):undefined;
+  setBusy(true);setInFlightBatches(ids=>new Set([...ids,id]));
   try {
    const committed=queueView(await api.request(`/batches/{id}/${action}`,{method:'POST',pathParams:{id}}));
-   const acknowledged=batchAcknowledgement(action,readSerial());setBatchResult(committed,id,submittedRead);
+   const acknowledged=batchAcknowledgement(action,readSerial(),retryBefore);setBatchResult(committed,id,submittedRead);
    if(action==='cancel')setControlledBatches(ids=>new Set([...ids,id]));
+   if(action==='retry')setFilterReload(n=>n+1);
    setBatchMessages(previous=>({...previous,[id]:acknowledged}));
-   void refresh();
+   await refresh();
+   if(action==='retry'&&(tab==='done'||tab==='failed'))await history.refresh();
 
-  } catch {
-   setBatchMessages(previous=>({...previous,[id]:{pending:false,warn:true,text:'没能'+(action==='pause'?'暂停':action==='resume'?'继续':'取消')+'这一批，请稍后再试。'}}));
+  } catch(e) {
+   const verb={pause:'暂停',resume:'继续',cancel:'取消',retry:'重试失败'}[action];
+   const text=e instanceof ApiError&&e.code==='BATCH_CONTROL_BUSY'?e.message:'没能'+verb+'这一批，请稍后再试。';
+   setBatchMessages(previous=>({...previous,[id]:{pending:false,warn:true,text}}));
    throw new Error('批次操作未完成');
   } finally {setBusy(false);setInFlightBatches(ids=>new Set([...ids].filter(value=>value!==id)));}
  }
@@ -111,7 +120,7 @@ export function Queue({api,headerActions,actor}:RouteProps){
  return <QualityHost key={actor} api={api} refresh={()=>{void refresh();if(tab==='done'||tab==='failed')void history.refresh();}}><div className="queue-page" role="region" aria-label="生成队列">{headerActions&&tab==='active'&&!!active.length&&createPortal(<Button disabled={busy||!view} title="暂停所有排队中的任务；当前步骤完成后停下" onClick={()=>void mutate(async()=>{await api.request(view?.paused?'/queue/resume':'/queue/pause',{method:'POST'});})}><Icon name={view?.paused?'play':'pause'}/>{busy?'正在处理…':view?.paused?'继续排队':'暂停排队'}</Button>,headerActions)}
  <QueueFilters tab={tab} book={book} chapter={chapter} data={filters} counts={tab==='active'||history.version===filters?.history_version?counts:undefined} change={change}/>
  {tab!=='active'&&<p className="queue-description">已完成和失败的记录通常保留 30 天；Factory 成品已生成但未入库、需要清理的失败记录会保留到清理完成，可能超过 30 天。</p>}
- {view&&providerWarnings(view.providers.map(p=>({id:p.provider_id,label:p.label,health:p.health_status})),view).map(w=><Banner key={w.id} kind="warn">{w.text}</Banner>)}{view?.paused&&<Banner>队列已暂停，当前步骤完成后停下。</Banner>}{notice&&<Banner icon={notice.startsWith("这一批已暂停")?"clock":undefined}>{notice}</Banner>}{Object.entries(batchMessages).map(([id,result])=><Banner key={id} kind={result.warn?'warn':undefined} icon={result.text.startsWith('这一批已暂停')?'clock':undefined}><span>{view?.batches.find(b=>b.id===id)?.label}：</span><span>{result.text}</span></Banner>)}{error&&<Banner kind="warn">{error}<Button disabled={busy} onClick={()=>void refresh()}>重新读取</Button></Banner>}{filterError&&<Banner kind="warn">{filterError}<Button onClick={()=>setFilterReload(n=>n+1)}>重新读取</Button></Banner>}
+ {view&&providerWarnings(view.providers.map(p=>({id:p.provider_id,label:p.label,health:p.health_status})),view).map(w=><Banner key={w.id} kind="warn">{w.text}</Banner>)}{view?.paused&&<Banner>队列已暂停，当前步骤完成后停下。</Banner>}{notice&&<Banner icon={notice.startsWith("这一批已暂停")?"clock":undefined}>{notice}</Banner>}{Object.entries(batchMessages).map(([id,result])=>{const label=view?.batches.find(b=>b.id===id)?.label;return <Banner key={id} kind={result.warn?'warn':undefined} icon={result.text.startsWith('这一批已暂停')?'clock':undefined}>{label&&<span>{label}：</span>}<span>{result.text}</span></Banner>;})}{error&&<Banner kind="warn">{error}<Button disabled={busy} onClick={()=>void refresh()}>重新读取</Button></Banner>}{filterError&&<Banner kind="warn">{filterError}<Button onClick={()=>setFilterReload(n=>n+1)}>重新读取</Button></Banner>}
  {!view&&!error?<p role="status">正在读取生成队列…</p>:view&&tab==='active'&&<>
  {!active.length&&!retainedBatchIds.length&&!terminalRows.length&&<div className="queue-empty" role="status"><Signal icon="jobs"/><b>没有正在生成的任务</b>在书页或阅读页选择「生成音频」，任务会出现在这里。<br/><a href={'/queue?'+new URLSearchParams({tab:'done',...(book?{book}:{}),...(chapter?{chapter}:{})})}>查看已完成的 {counts?.completed??0} 个任务 ›</a></div>}
  {filtered&&!!active.length&&<p className="queue-help">筛选时不能调整顺序。批量任务保留完整批次，暂停和取消作用于整批。</p>}
@@ -123,7 +132,7 @@ export function Queue({api,headerActions,actor}:RouteProps){
   {loading&&!history.items.length?<p role="status">正在读取任务记录…</p>:!history.items.length&&!historyError&&<div className="queue-empty" role="status"><Signal icon={tab==='done'?'history':'check'}/><b>{tab==='done'?'还没有已完成的任务':'没有失败的任务'}</b></div>}
   {loading&&!history.extending&&history.items.length>0&&<p role="status">任务记录正在更新…</p>}
   <QueueHistoryPager key={history.scope} history={history}>
-   <QueueHistory items={history.items} reorder={reorder} busy={busy} act={(job,action)=>void controlJob(job,action)}/>
+   <QueueHistory items={history.items} reorder={reorder} busy={busy} act={(job,action)=>void controlJob(job,action)} batchRetry={tab==='failed'?batchId=>controlBatch(batchId,'retry'):undefined}/>
   </QueueHistoryPager>
  </>}
  </div></QualityHost>;

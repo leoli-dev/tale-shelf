@@ -22,7 +22,7 @@ async fn order_scope_contract_omitted_null_and_scope_keys() {
     let a = f.add("普通甲").await;
     let member = f.add("批任务").await;
     let b = f.add("普通乙").await;
-    sqlx::query("INSERT INTO tts_batches SELECT 'contract-batch',owner_id,book_id,'合约',1 FROM tts_jobs WHERE id=?")
+    sqlx::query("INSERT INTO tts_batches(id,owner_id,book_id,label,created_at_ms) SELECT 'contract-batch',owner_id,book_id,'合约',1 FROM tts_jobs WHERE id=?")
         .bind(&member).execute(&f.w.pool).await.unwrap();
     sqlx::query("UPDATE tts_jobs SET batch_id='contract-batch',batch_ordinal=0 WHERE id=?")
         .bind(&member)
@@ -229,7 +229,9 @@ impl Http {
             self.cookie = cookie;
         }
         let status = response.status();
-        let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+        let bytes = to_bytes(response.into_body(), 16 * 1024 * 1024)
+            .await
+            .unwrap();
         (
             status,
             if bytes.is_empty() {

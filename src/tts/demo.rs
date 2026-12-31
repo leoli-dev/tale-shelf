@@ -211,10 +211,7 @@ async fn enqueue_mode(
         serde_json::from_str(m.get("capabilities_json")).map_err(internal)?;
     sqlx::query("INSERT INTO tts_demo_clips(id,provider_id,model_key,voice_key,options_json,options_sha256,sample_lang,sample_sha256,status,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,'pending',?,?)")
         .bind(&id).bind(m.get::<&str,_>("provider_id")).bind(m.get::<&str,_>("model_key")).bind(voice).bind(&options).bind(options_hash(&options)?).bind(&lang).bind(hash(sample(&lang))).bind(now).bind(now).execute(&mut *c).await.map_err(internal)?;
-    let rank: i64 = sqlx::query_scalar("SELECT coalesce(max(queue_rank),0)+1 FROM tts_jobs")
-        .fetch_one(&mut *c)
-        .await
-        .map_err(internal)?;
+    let rank = super::queue::next_queue_rank(c).await?;
     sqlx::query("INSERT INTO tts_jobs(id,owner_id,kind,provider_id,model_key,voice_key,options_json,status,priority,queue_rank,chars_total,created_at_ms,updated_at_ms,demo_clip_id) VALUES(?,?,'demo',?,?,?,?,'queued',1,?,?,?,?,?)")
         .bind(&job).bind(owner).bind(m.get::<&str,_>("provider_id")).bind(m.get::<&str,_>("model_key")).bind(voice).bind(&options).bind(rank).bind(super::chunker::count(sample(&lang),&caps.count_rule) as i64).bind(now).bind(now).bind(&id).execute(&mut *c).await.map_err(internal)?;
     sqlx::query("UPDATE tts_demo_clips SET job_id=? WHERE id=?")

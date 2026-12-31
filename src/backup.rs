@@ -773,6 +773,8 @@ async fn restore_with_finalizer(
         // (including unpublished successes) still belong to the original site.
         sqlx::query("UPDATE tts_factory_attempts SET phase='restored'").execute(&mut *tx).await?;
         sqlx::query("DELETE FROM tts_factory_deletions").execute(&mut *tx).await?;
+        sqlx::query("UPDATE tts_batches SET admission_state=CASE WHEN admission_state='admitting' THEN 'canceled' ELSE admission_state END,control_intent=NULL,idempotency_key=NULL,reserved_rank_end=NULL,frozen_plan_json=NULL,pending_control=NULL,pending_control_ord=-1,pending_control_job_id='',updated_at_ms=? WHERE admission_state='admitting' OR pending_control IS NOT NULL").bind(crate::auth::now_ms()).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM idempotency_keys WHERE response_status=0").execute(&mut *tx).await?;
         sqlx::query("UPDATE tts_jobs SET status='canceled',control=NULL,lease_owner=NULL,lease_expires_at_ms=NULL,error_message='恢复后请重新生成',finished_at_ms=?,updated_at_ms=? WHERE status IN ('queued','running','paused','retry_wait')").bind(crate::auth::now_ms()).bind(crate::auth::now_ms()).execute(&mut *tx).await?;
         for statement in ["DELETE FROM tts_job_chunks","DELETE FROM tts_demo_clips","DELETE FROM imports WHERE status='uploading'","DELETE FROM file_deletions","DELETE FROM backups","UPDATE system_settings SET value_json='[]' WHERE key IN ('backup_delete_queue','backup_scratch_delete_queue')"] { sqlx::query(statement).execute(&mut *tx).await?; }
         tx.commit().await?; sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)").execute(&pool).await?; pool.close().await;
