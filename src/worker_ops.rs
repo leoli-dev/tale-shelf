@@ -1623,8 +1623,10 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn sqlite_pool_after_release_discards_cancelled_begin_without_dropping_clean_connections()
     {
-        use sqlx::{sqlite::SqliteConnectOptions, Connection as _, SqliteConnection};
-        use std::task::{Context, Poll, Waker};
+        use sqlx::{
+            sqlite::{SqliteConnectOptions, SqliteTransactionManager},
+            Connection as _, SqliteConnection, TransactionManager as _,
+        };
 
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("verify.sqlite");
@@ -1641,7 +1643,9 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let mut other = SqliteConnection::connect_with(&opts).await.unwrap();
+        let mut other = SqliteConnection::connect_with(&opts.busy_timeout(Duration::ZERO))
+            .await
+            .unwrap();
 
         // 1. Prove clean connections are reused (not discarded on normal release):
         // SQLite TEMP tables are connection-scoped.
@@ -1726,62 +1730,34 @@ mod tests {
 
         let mut conn = pool.acquire().await.unwrap();
 
-        // 2. Reproduce SQLx 0.8.6 cancellation after SQLite worker confirms BEGIN IMMEDIATE
-        // while awaiting lock_handle(): conn.is_in_transaction() becomes true without a Transaction.
-        struct SignalWaker {
-            woken: Mutex<bool>,
-            cv: Condvar,
-        }
-        impl std::task::Wake for SignalWaker {
-            fn wake(self: Arc<Self>) {
-                self.wake_by_ref();
-            }
-            fn wake_by_ref(self: &Arc<Self>) {
-                *self.woken.lock().unwrap() = true;
-                self.cv.notify_all();
-            }
-        }
-        impl SignalWaker {
-            fn new() -> Arc<Self> {
-                Arc::new(Self {
-                    woken: Mutex::new(false),
-                    cv: Condvar::new(),
-                })
-            }
-            fn wait_until(&self, deadline: Instant) -> bool {
-                let mut woken = self.woken.lock().unwrap();
-                while !*woken {
-                    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                        return false;
-                    };
-                    let (guard, timeout) = self.cv.wait_timeout(woken, remaining).unwrap();
-                    woken = guard;
-                    if timeout.timed_out() {
-                        return *woken;
-                    }
-                }
-                true
+        // 2. 模拟 SQLite 已确认 BEGIN、但尚无 Transaction 负责回滚时取消的脏连接。
+        // 在真实的自定义 BEGIN 成功后显式挂起，不假设 lock_handle() 会在哪次 poll 让出。
+        let (started, ack) = tokio::sync::oneshot::channel();
+        let begin = async {
+            SqliteTransactionManager::begin(&mut conn, Some("BEGIN IMMEDIATE".into()))
+                .await
+                .unwrap();
+            started.send(()).unwrap();
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            () = begin => unreachable!(),
+            result = tokio::time::timeout(Duration::from_secs(5), ack) => {
+                result.expect("timed out waiting for BEGIN IMMEDIATE").unwrap();
             }
         }
-
-        let signal = SignalWaker::new();
-        let waker = Waker::from(signal.clone());
-        let mut cx = Context::from_waker(&waker);
-        let mut begin = conn.begin_with("BEGIN IMMEDIATE");
-        assert!(matches!(begin.as_mut().poll(&mut cx), Poll::Pending));
-        assert!(
-            signal.wait_until(Instant::now() + Duration::from_secs(5)),
-            "timed out waiting for SQLite worker to complete BEGIN IMMEDIATE"
-        );
-        // Second poll consumes the worker reply and parks in lock_handle() -> Pending.
-        assert!(
-            matches!(begin.as_mut().poll(&mut cx), Poll::Pending),
-            "expected second poll to park in lock_handle() before Transaction creation"
-        );
-        drop(begin);
         assert!(
             conn.is_in_transaction(),
             "expected cancelled BEGIN IMMEDIATE to leave conn in_transaction=true"
+        );
+        let busy = other
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .expect_err("cancelled BEGIN must still hold the SQLite write lock");
+        assert_eq!(
+            busy.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("5"),
+            "expected SQLITE_BUSY, got {busy}"
         );
         drop(conn);
 
