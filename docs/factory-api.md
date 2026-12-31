@@ -90,7 +90,7 @@
 | 状态 | 可以做什么 |
 | --- | --- |
 | 就绪但结果过大，或远端文档永久无效，`needs_disposal=true` | 先取消并清理。记录可能在 `GET /jobs/history?status=failed` 保留超过 30 天，直到显式取消。 |
-| 可复用的失败，例如仍在 `reuse_until_ms` 内的 `FACTORY_QUALITY`，或重试子任务被拒绝 | 调用 `POST /jobs/{id}/retry`，推荐带刚看到的 `{"attempt_no": 2}`，其中 2 替换为实际轮次。 |
+| 可复用的失败，例如仍在 `reuse_until_ms` 内的 `FACTORY_QUALITY` 或 `FACTORY_AUDIO`，或重试子任务被拒绝 | `FACTORY_AUDIO` 为终态失败，后台不会自动重试；请先核对正文、读音规则和参考录音，再调用 `POST /jobs/{id}/retry`（推荐带刚看到的 `{"attempt_no": 2}`，其中 2 替换为实际轮次），或改用完全重试。 |
 | 复用过期、远端身份缺失或冲突（`FACTORY_EXPIRED`、`FACTORY_CONFLICT`） | 重新提交一节或一批。允许的失败任务也可原位“完全重试”。 |
 | 已完成或已取消 | 从单节或批量入口重新生成。已完成的音频不会通过旧任务重新发布。 |
 

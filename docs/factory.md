@@ -96,7 +96,32 @@ ts run --rm -T --no-deps --entrypoint sha256sum worker /run/secrets/taleshelf_fa
 | Breeze 提示保留符号 | 从朗读内容和逐字稿中移除半角方括号及 `<ins_bos>` 等控制标记。方括号拼音写在注音提示里，供工厂质检。 |
 | Breeze 上下文超限 | 换用更短的录音及对应逐字稿，或拆分过长的读音，从生成面板重新提交。完全重试会复用原来的输入。 |
 | 长时间等待显卡 | 检查工厂任务状态和空闲显存。排队、加载和补录均可能增加等待时间。 |
+| 进度长时间不变 | 合成质检与局部补录阶段进度百分比可能长时间不变，这不等于失联。后台会按工厂返回的 `Retry-After` 到期及时轮询，不会因停滞自动取消、重发、自动重试失败或放行另一远端作业。 |
+| 失败提示 `FACTORY_AUDIO` | 属于终态失败，表示部分内容没有可用录音，后台不会自动重试。请先核对正文、读音/停顿规则与参考录音，再由用户确认手动重试：仍在 `reuse_until_ms` 内时可用普通重试复用已通过片段，过期或需调整输入时改用完全重试或重新提交。 |
 | 想复用失败任务 | 保持原文版本、配置和参考声音不变，先看[重试与清理规则](tts-and-playback.md#整节任务)。暂停本地任务不一定能暂停已被远端接收的工作。 |
+
+## 如何判断占槽与跨来源影响
+
+语音工厂来源固定为单槽（`max_concurrency=1`），同一工厂来源同一时间只允许一个远端合成任务占用槽位。
+
+- **在界面或接口判断**：查看队列与任务详情中的 `holds_slot`、`phase`、`percent` 和 `unconfirmed`（详见[整节任务接口](factory-api.md#查看和控制任务)）。当任一任务处于 `uncertain`、`resend` 或 `poll` 阶段（包括已暂停但仍在只读轮询的尝试，或尚未结束的非当前尝试），或者存在 `holds_slot=1` 的远端清理记录时，该来源的后续 `pending` 排队任务会继续等待，直到占槽释放。
+- **在只读 SQLite 中核对汇总**：切勿输出原文、凭据或个人信息，只看按来源与阶段汇总的计数：
+
+```sql
+SELECT 'live' AS kind, provider_id, phase, count(*) AS rows
+FROM tts_factory_live
+WHERE phase IN ('uncertain', 'resend', 'poll')
+GROUP BY provider_id, phase
+UNION ALL
+SELECT 'deletion', provider_id, 'holds_slot=' || holds_slot, count(*)
+FROM tts_factory_deletions
+WHERE holds_slot != 0
+GROUP BY provider_id, holds_slot;
+```
+
+- **不互相阻挡的工作**：
+  - 同一工厂来源上已经进入 `ready` 阶段、等待本地下载验证与入库发布的成品不占用远端槽位，不会被占槽任务或待清理记录阻挡。
+  - 其他语音来源（例如 MiniMax、xAI、VoiceStudio 或另一台独立的语音工厂来源）、试听（demo）以及全局识别检查槽位独立调度，不受某一工厂来源占槽等待的影响。
 
 ## 更换根证书
 
