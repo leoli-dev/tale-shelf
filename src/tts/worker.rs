@@ -1,5 +1,6 @@
 //! 任务间互斥只依靠数据库租约，各进程有独立的工作槽。
 pub(in crate::tts) mod automatic;
+pub(crate) mod claim;
 mod execute;
 mod factory_jobs;
 mod factory_publish;
@@ -46,6 +47,8 @@ pub struct Worker {
     pub verify_gate: Option<Arc<TestGate>>,
     #[cfg(test)]
     pub stage_gate: Option<Arc<TestGate>>,
+    #[cfg(test)]
+    pub claim_gate: Option<Arc<TestGate>>,
     #[cfg(test)]
     pub available_override: Option<Arc<std::sync::atomic::AtomicU64>>,
 }
@@ -95,7 +98,7 @@ impl TestGate {
     pub fn release(&self) {
         *self.released.lock().unwrap() = true;
         self.cv.notify_all();
-        self.async_release.notify_waiters();
+        // 每次 arm 只拦住一个调用，避免额外的唤醒许可让下一轮直接通过。
         self.async_release.notify_one();
     }
 }
@@ -122,77 +125,10 @@ impl Worker {
             #[cfg(test)]
             stage_gate: None,
             #[cfg(test)]
+            claim_gate: None,
+            #[cfg(test)]
             available_override: None,
         }
-    }
-    pub async fn claim(&self) -> Result<Option<String>> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let now = crate::auth::now_ms();
-        // The remote slot outlives an individual HTTP request (and a pause).
-        // A ready resource owns no GPU slot and awaits the publisher.
-        let id:Option<String>=sqlx::query_scalar("SELECT j.id FROM tts_slots j
-            LEFT JOIN tts_providers p ON p.id=j.slot LEFT JOIN user_queue_state u ON u.user_id=j.owner_id
-            WHERE NOT EXISTS(SELECT 1 FROM tts_quality WHERE job_id=j.id AND (batch_hold OR inflight IS NOT NULL OR j.error_code='QUALITY_UNCERTAIN'))
-            AND (j.batch_id IS NULL OR NOT EXISTS(SELECT 1 FROM tts_batches b WHERE b.id=j.batch_id AND b.pending_control IN ('cancel','pause')))
-            AND ((p.enabled=1 AND p.health_status IN ('ok','unknown')) OR j.slot IS NULL)
-            AND (
-                (
-                    coalesce(p.kind,'')!='factory'
-                    AND (j.status='queued' OR (j.status='retry_wait' AND j.next_attempt_at_ms<=?))
-                    AND (j.kind='demo' OR coalesce(u.paused,0)=0)
-                    AND (j.next_attempt_at_ms IS NULL OR j.next_attempt_at_ms<=?)
-                    AND (SELECT count(*) FROM tts_slots r WHERE r.slot IS j.slot AND r.status='running')<coalesce(p.max_concurrency,1)
-                )
-                OR (
-                    p.kind='factory'
-                    AND (
-                        (
-                            EXISTS(SELECT 1 FROM tts_factory_attempts a WHERE a.job_id=j.id AND a.current=1
-                                AND a.phase='ready' AND a.failure_code IS NULL
-                                AND a.resource_id IS NOT NULL AND a.request_sha256 IS NOT NULL)
-                            AND j.status IN ('queued','retry_wait') AND j.control IS NULL
-                            AND coalesce(u.paused,0)=0
-                            AND (j.next_attempt_at_ms IS NULL OR j.next_attempt_at_ms<=?)
-                        )
-                        OR (
-                            -- Only work that may occupy a remote Factory slot is
-                            -- fenced by its outstanding cleanup. A ready local
-                            -- publication owns no GPU slot.
-                            NOT EXISTS(SELECT 1 FROM tts_factory_deletions d WHERE d.provider_id=p.id AND d.holds_slot)
-                            AND EXISTS(SELECT 1 FROM tts_factory_attempts a WHERE a.job_id=j.id AND a.current=1
-                                AND a.phase IN ('pending','uncertain','resend','poll'))
-                            AND (
-                                (j.status IN ('queued','retry_wait','paused')
-                                    AND EXISTS(SELECT 1 FROM tts_factory_live a WHERE a.job_id=j.id
-                                        AND a.phase IN ('uncertain','resend','poll'))
-                                    AND (j.next_attempt_at_ms IS NULL OR j.next_attempt_at_ms<=?))
-                                OR (j.status IN ('queued','retry_wait') AND coalesce(u.paused,0)=0
-                                    AND (j.next_attempt_at_ms IS NULL OR j.next_attempt_at_ms<=?))
-                            )
-                            AND NOT EXISTS(SELECT 1 FROM tts_factory_live f WHERE f.provider_id=p.id AND f.job_id!=j.id
-                                AND f.phase IN ('uncertain','resend','poll'))
-                            AND (SELECT count(*) FROM tts_jobs r
-                                 LEFT JOIN tts_factory_attempts ra ON ra.job_id=r.id AND ra.current=1
-                                 WHERE r.provider_id=p.id AND r.status='running'
-                                   AND coalesce(ra.phase,'')!='ready')<coalesce(p.max_concurrency,1)
-                        )
-                    )
-                )
-            )
-            ORDER BY j.priority DESC,
-                (CASE WHEN EXISTS(SELECT 1 FROM tts_factory_attempts a WHERE a.job_id=j.id AND a.current=1
-                    AND a.phase='ready' AND a.failure_code IS NULL AND a.resource_id IS NOT NULL
-                    AND a.request_sha256 IS NOT NULL) THEN 1 ELSE 0 END),
-                (SELECT count(*) FROM tts_jobs r2 WHERE r2.owner_id=j.owner_id AND r2.status='running'),
-                j.queue_rank,j.created_at_ms,j.id LIMIT 1").bind(now).bind(now).bind(now).bind(now).bind(now).fetch_optional(&mut *tx).await?;
-        if let Some(id) = &id {
-            // Keep pause intent through a read-only lease, including crash recovery.
-            sqlx::query("UPDATE tts_jobs SET status='running',control=CASE WHEN status='paused' THEN 'pause' END,
-                lease_owner=?,lease_expires_at_ms=?,started_at_ms=coalesce(started_at_ms,?),updated_at_ms=?
-                WHERE id=? AND status IN ('queued','retry_wait','paused')").bind(&self.id).bind(now+60_000).bind(now).bind(now).bind(id).execute(&mut *tx).await?;
-        }
-        tx.commit().await?;
-        Ok(id)
     }
     pub async fn execute(&self, id: &str) -> Result<()> {
         #[cfg(test)]
@@ -236,13 +172,13 @@ impl Worker {
             w.id = format!("{}:{}", self.id, uuid::Uuid::new_v4());
             tasks.spawn(async move {
                 loop {
-                    match w.claim().await {
-                        Ok(Some(id)) => {
+                    match w.claim_with_wait().await {
+                        Ok((Some(id), _)) => {
                             if w.execute(&id).await.is_err() {
                                 eprintln!("TTS execution interrupted; lease recovery pending");
                             }
                         }
-                        Ok(None) => tokio::time::sleep(Duration::from_secs(2)).await,
+                        Ok((None, wait)) => tokio::time::sleep(wait).await,
                         Err(_) => {
                             eprintln!("TTS claim failed");
                             tokio::time::sleep(Duration::from_secs(2)).await;

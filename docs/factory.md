@@ -96,7 +96,29 @@ ts run --rm -T --no-deps --entrypoint sha256sum worker /run/secrets/taleshelf_fa
 | Breeze 提示保留符号 | 从朗读内容和逐字稿中移除半角方括号及 `<ins_bos>` 等控制标记。方括号拼音写在注音提示里，供工厂质检。 |
 | Breeze 上下文超限 | 换用更短的录音及对应逐字稿，或拆分过长的读音，从生成面板重新提交。完全重试会复用原来的输入。 |
 | 长时间等待显卡 | 检查工厂任务状态和空闲显存。排队、加载和补录均可能增加等待时间。 |
+| 进度长时间不变 | 合成质检和局部补录时，百分比可能长时间不变。后台按工厂返回的 `Retry-After` 安排轮询，不会仅因进度停滞就取消、重发或放行同一来源的下一个合成任务。 |
+| 失败提示 `FACTORY_AUDIO` | 部分内容没有可用录音，任务已失败，后台不会自动重试。需要修改正文、读音、停顿或参考录音时，请从生成面板提交新任务。输入不变时，可在 `reuse_until_ms` 到期前手动重试，复用合格片段。完全重试仍沿用提交时冻结的输入，可能再次计费。 |
 | 想复用失败任务 | 保持原文版本、配置和参考声音不变，先看[重试与清理规则](tts-and-playback.md#整节任务)。暂停本地任务不一定能暂停已被远端接收的工作。 |
+
+## 如何判断占槽与跨来源影响
+
+每个工厂来源同时只能运行一个远端合成任务。可先查看[任务详情](factory-api.md#查看和控制任务)。接口的 `phase` 优先显示远端阶段（如 `synthesis_qa`），没有远端阶段时才显示本地阶段。`holds_slot` 反映当前尝试和关联清理记录的占槽情况，无法涵盖所有非当前尝试。
+
+如果仍有任务排队，可用只读方式打开 SQLite，按来源和本地阶段汇总，避免输出原文、凭据或个人信息。任何尝试处于 `uncertain`、`resend` 或 `poll` 阶段，或清理记录标有 `holds_slot=1`，都会让同一来源的后续合成等待。暂停后仍在只读轮询的任务也会占槽。
+
+```sql
+SELECT 'live' AS kind, provider_id, phase, count(*) AS rows
+FROM tts_factory_live
+WHERE phase IN ('uncertain', 'resend', 'poll')
+GROUP BY provider_id, phase
+UNION ALL
+SELECT 'deletion', provider_id, 'holds_slot=' || holds_slot, count(*)
+FROM tts_factory_deletions
+WHERE holds_slot != 0
+GROUP BY provider_id, holds_slot;
+```
+
+同一来源已进入本地 `ready` 阶段的成品可以继续下载、验证和入库。其他来源、试听和全局识别检查也不受该工厂占槽影响。
 
 ## 更换根证书
 

@@ -325,3 +325,137 @@ async fn factory_upgrade_from_48_preserves_the_pending_handoff() {
     .unwrap();
     assert!(preserved);
 }
+
+#[tokio::test]
+async fn factory_upgrade_and_restore_from_54_adds_claim_indexes_and_preserves_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.sqlite");
+    let files = Files::open(&dir.path().join("media")).unwrap();
+    let pool = retirement::legacy(&path, 54).await;
+    seed(&pool, &files).await;
+    let sha = "a".repeat(64);
+    let future_due = crate::auth::now_ms() + 60_000;
+    sqlx::query(
+        "UPDATE tts_providers SET kind='factory',base_url='https://factory.invalid',secret_envelope=zeroblob(32) WHERE id='p'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE tts_jobs SET status='retry_wait',next_attempt_at_ms=?,voice_key='' WHERE id='j'",
+    )
+    .bind(future_due)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO tts_jobs(id,owner_id,kind,book_id,section_id,section_revision_id,provider_id,
+            model_key,voice_key,options_json,status,priority,queue_rank,created_at_ms,updated_at_ms)
+         VALUES('j2','u','section','b','s','r','p','qwen3-tts','','{}','queued',0,2,1,1)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (jid, task, phase, req_sha) in [
+        ("j", "task-poll", "poll", Some(sha.as_str())),
+        ("j2", "task-pending", "pending", None),
+    ] {
+        sqlx::query(
+            "INSERT INTO tts_factory_jobs(job_id,owner_id,revision_id,provider_id,provider_version,
+                model_id,model_key,reference_id,reference_version,reference_hash,origin,ca_sha256,
+                text_sha256,config_sha256,options,readings,breaks)
+             VALUES(?,'u','r','p',1,'m','qwen3-tts','v',1,?,'https://factory.invalid',?,?,?,'{}','[]','[]')",
+        )
+        .bind(jid)
+        .bind(&sha)
+        .bind(&sha)
+        .bind(&sha)
+        .bind(&sha)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO tts_factory_attempts(task_id,job_id,attempt_no,current,phase,expected_sha256,request_sha256)
+             VALUES(?,?,1,1,?,?,?)",
+        )
+        .bind(task)
+        .bind(jid)
+        .bind(phase)
+        .bind(&sha)
+        .bind(req_sha)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO tts_factory_deletions(task_id,provider_id,origin,ca_sha256,expected_sha256,holds_slot)
+         VALUES('del-54','p','https://factory.invalid',?,?,1)",
+    )
+    .bind(&sha)
+    .bind(&sha)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let snapshot = retirement::archive(dir.path(), &pool, 54).await;
+    pool.close().await;
+
+    db::migrate(&path).await.unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let media = tempfile::tempdir().unwrap();
+    restore(&snapshot, state.path(), media.path())
+        .await
+        .unwrap();
+
+    for db_path in [&path, &state.path().join("app.sqlite")] {
+        let pool = db::open_checked(db_path).await.unwrap();
+        let indexes: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type='index'
+             AND name IN ('tts_factory_attempts_live_slot','tts_factory_deletions_slot')
+             ORDER BY name",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            indexes,
+            vec![
+                "tts_factory_attempts_live_slot",
+                "tts_factory_deletions_slot"
+            ]
+        );
+        pool.close().await;
+    }
+
+    // Live upgraded DB keeps in-flight poll/deletion fences and claims poll once due and clear.
+    let upgraded = db::open_checked(&path).await.unwrap();
+    let worker = crate::tts::worker::Worker::new(upgraded.clone(), std::sync::Arc::new(files));
+    assert!(worker.claim().await.unwrap().is_none());
+    sqlx::query("DELETE FROM tts_factory_deletions WHERE task_id='del-54'")
+        .execute(&upgraded)
+        .await
+        .unwrap();
+    assert!(worker.claim().await.unwrap().is_none());
+    sqlx::query("UPDATE tts_jobs SET next_attempt_at_ms=0 WHERE id='j'")
+        .execute(&upgraded)
+        .await
+        .unwrap();
+    assert_eq!(worker.claim().await.unwrap().as_deref(), Some("j"));
+    upgraded.close().await;
+
+    // Restored offline DB quarantines factory attempts and clears remote deletions.
+    let restored = db::open_checked(&state.path().join("app.sqlite"))
+        .await
+        .unwrap();
+    let del_count: i64 = sqlx::query_scalar("SELECT count(*) FROM tts_factory_deletions")
+        .fetch_one(&restored)
+        .await
+        .unwrap();
+    assert_eq!(del_count, 0);
+    let live_count: i64 = sqlx::query_scalar("SELECT count(*) FROM tts_factory_live")
+        .fetch_one(&restored)
+        .await
+        .unwrap();
+    assert_eq!(live_count, 0);
+    restored.close().await;
+}

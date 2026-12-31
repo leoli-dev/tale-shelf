@@ -1,4 +1,5 @@
 mod batch_interleaving;
+mod claim_contention;
 mod continuity;
 mod demos;
 mod factory_jobs;
