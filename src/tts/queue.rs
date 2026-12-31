@@ -1436,11 +1436,38 @@ fn retry_attempt(body: &[u8]) -> Result<Option<i64>, ApiError> {
         Some(_) => Err(invalid()),
     }
 }
+// Legacy ordering rewrites every owner rank. Unit moves can insert another
+// job between a committed prefix and the reserved ranks of its suffix.
+// Normalizing tied ranks renumbers *all* owners, including other reservations.
+async fn check_rank_reservations(
+    c: &mut SqliteConnection,
+    owner: Option<&str>,
+) -> Result<(), ApiError> {
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM tts_batches WHERE admission_state='admitting'
+                       AND (?1 IS NULL OR owner_id=?1))",
+    )
+    .bind(owner)
+    .fetch_one(c)
+    .await
+    .map_err(internal)?
+    {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "BATCH_ORDER_BUSY",
+            "批量任务正在加入队列，请稍后再调整顺序。",
+            RequestId,
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn set_order(
     c: &mut SqliteConnection,
     u: &str,
     ids: &[String],
 ) -> Result<(), ApiError> {
+    check_rank_reservations(c, Some(u)).await?;
     let expected: Vec<String> = sqlx::query_scalar(
         "SELECT id FROM tts_jobs WHERE owner_id=? AND kind='section' AND status IN ('queued','retry_wait','paused')",
     )
@@ -1645,6 +1672,11 @@ async fn set_slotted_order(
                 targets.get(&id).is_some_and(|target| id != **target)
             })
     });
+    if normalize {
+        check_rank_reservations(c, None).await?;
+    } else if units {
+        check_rank_reservations(c, Some(u)).await?;
+    }
     for (index, row) in rows.iter().enumerate() {
         let slot = row.get::<String, _>("id");
         let id = targets.get(&slot).map_or(slot.as_str(), |id| id.as_str());

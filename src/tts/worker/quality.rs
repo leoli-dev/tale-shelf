@@ -140,7 +140,7 @@ impl Worker {
         let Some(j) = self.owned(c, id).await? else {
             return Ok(false);
         };
-        let control = j.get::<Option<&str>, _>("control");
+        let control = j.get::<Option<&str>, _>("effective_control");
         if control == Some("cancel")
             || (!settling && (control.is_some() || j.get::<bool, _>("user_paused")))
             || invalid_snapshot(c, id).await?.is_some()

@@ -10,7 +10,7 @@ import {
   usePlayer,
   usePlayerState,
 } from "../../features/player/PlayerProvider";
-import { jobPresentation, jobProgress } from "../../features/queue/data";
+import { batchMemberRetryable, jobPresentation, jobProgress } from "../../features/queue/data";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { components } from "../../api/schema";
 import { Button } from "../../ui/Button";
@@ -92,12 +92,7 @@ export function BatchGroup({
     paused = b.status === "paused",
     blocked = paused && held === b.active_count,
     partial = paused && held > 0 && !blocked,
-    retryableFailed = jobs.filter(
-      (j) =>
-        j.status === "failed" &&
-        !qualityBlocked(j) &&
-        (!isFactoryJob(j) || (!j.needs_disposal && j.phase !== "ready")),
-    ).length,
+    retryableFailed = jobs.filter(batchMemberRetryable).length,
     remaining = b.remaining_chars,
     eta = b.eta_seconds,
     first = jobs[0];
@@ -164,6 +159,7 @@ export function BatchGroup({
             value={(done / jobs.length) * 100}
             label={b.label + " 完成进度"}
           />
+          {factoryBatch&&retryableFailed>0&&!canceling&&<small className="warn">整批重试可能触发完全重试并再次计费。</small>}
           {held>0&&<small className="warn">{held} 节需单独处理质检</small>}
           {ended ? (
             <small>

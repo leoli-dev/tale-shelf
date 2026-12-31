@@ -4262,3 +4262,59 @@ async fn factory_batch_mid_flight_2050_invalid_frozen_recovery_and_partial_error
     );
     assert_eq!(reused_body["error"]["code"], "IDEMPOTENCY_KEY_REUSED");
 }
+
+#[tokio::test]
+async fn factory_batch_pending_control_fences_claimed_post_and_final_publication() {
+    use crate::tts::worker::{PublicationCheckpoints, TestGate};
+    use std::sync::Arc;
+    for (action, expected) in [("cancel", "canceled"), ("pause", "paused")] {
+        for publishing in [false, true] {
+            let mut t = Trial::new().await;
+            let gate = Arc::new(TestGate::new());
+            let checkpoint = Arc::new(PublicationCheckpoints::default());
+            let (id, ready) = if publishing {
+                let (id, ready, docs, mp3) = ready_job(&mut t).await;
+                t.f.w.publication_checkpoints = Some(checkpoint.clone());
+                (id, Some((ready, docs, mp3)))
+            } else {
+                gate.arm();
+                t.f.w.boundary_gate = Some(gate.clone());
+                (t.add().await, None)
+            };
+            let batch = t.f.seed_control_tail(&id).await;
+            let worker = t.f.w.clone();
+            assert_eq!(worker.claim().await.unwrap().as_deref(), Some(id.as_str()));
+            let job = id.clone();
+            let handle = tokio::spawn(async move { worker.execute(&job).await.unwrap() });
+            tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                if let Some((ready, docs, mp3)) = &ready {
+                    t.reply_ready_lookup(ready).await;
+                    t.reply_resources(ready, mp3, docs).await;
+                    checkpoint.before.notified().await;
+                } else {
+                    gate.entered().await;
+                }
+            })
+            .await
+            .unwrap();
+            t.f.interrupt_control(&mut t.http, &batch, action).await;
+            assert_eq!(t.f.status(&id).await, "running");
+            checkpoint.enter.notify_one();
+            gate.release();
+            tokio::time::timeout(std::time::Duration::from_secs(8), handle)
+                .await
+                .unwrap()
+                .unwrap();
+            t.server.empty();
+            assert_eq!(t.f.status(&id).await, expected);
+            if !publishing {
+                assert_eq!(t.attempt(&id).await.get::<i64, _>("dispatch"), 0);
+            }
+            assert_eq!(t.count("tts_factory_reports").await, 0);
+            assert_eq!(t.count("audio_renditions").await, 0);
+            assert!(stage_debris(&t).is_empty());
+            t.f.w.recover().await.unwrap();
+            assert_eq!(t.f.status(&id).await, expected);
+        }
+    }
+}

@@ -128,11 +128,17 @@ impl Worker {
         )
         .execute(&mut *retention)
         .await?;
+        // A pause or resumed admission can extend the checkpoint past the
+        // original key TTL. Settle and expire under the same writer lock.
+        sqlx::query(
+            "DELETE FROM idempotency_keys WHERE created_at_ms<? AND NOT EXISTS(
+                SELECT 1 FROM tts_batches b WHERE b.owner_id=idempotency_keys.user_id
+                  AND b.idempotency_key=idempotency_keys.key AND b.admission_state='admitting')",
+        )
+        .bind(now - 86_400_000)
+        .execute(&mut *retention)
+        .await?;
         retention.commit().await?;
-        sqlx::query("DELETE FROM idempotency_keys WHERE created_at_ms<?")
-            .bind(now - 86_400_000)
-            .execute(&self.pool)
-            .await?;
         let report = self
             .files
             .drain_deletions(&self.pool)

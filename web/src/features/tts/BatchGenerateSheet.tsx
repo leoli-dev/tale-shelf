@@ -56,6 +56,7 @@ export function BatchGenerateSheet({
     [previewRetry, setPreviewRetry] = useState(0);
   const [attempt,setAttempt]=useState<{payload:AttemptPayload;key:string;quality?:number;planner:PlannerVersion;version:number;preview:Preview}|null>(null);
   const [busy,setBusy]=useState(false),[error,setError]=useState(""),[needsRefresh,setNeedsRefresh]=useState(false);
+  const [partialBatchId,setPartialBatchId]=useState('');
   const [diagnostic,setDiagnostic]=useState<FactoryDiagnostic|undefined>(undefined);
   const [diagnosticText,setDiagnosticText]=useState<{sectionId:string;revisionId:string;text:string}|null>(null);
 
@@ -158,6 +159,12 @@ export function BatchGenerateSheet({
       }));
       if(alive.current&&!abort.signal.aborted)onQueued(result);
     }catch(e){if(alive.current&&!abort.signal.aborted){
+      // The server persists this 4xx for the original key. A new explicit
+      // submission after re-preview must not replay the partial result.
+      if(admitted&&e instanceof ApiError&&e.kind==='http'&&e.batchId&&e.status&&e.status>=400&&e.status<500){
+        setPartialBatchId(e.batchId);
+        key.current={body:'',key:''};
+      }
       const conflict=e instanceof ApiError&&(e.status===412||e.code==='VERSION_MISMATCH');
       const validationDiagnostic=e instanceof ApiError?e.diagnostic:undefined;
       setDiagnostic(validationDiagnostic);
@@ -269,6 +276,7 @@ export function BatchGenerateSheet({
               )}
             </div>
           </fieldset>
+          {partialBatchId&&<Banner kind="warn">部分任务已加入生成队列，后续任务未能入队。请在「生成队列」核对批次 {partialBatchId}，确认剩余范围后再提交。再次提交会新建批次。</Banner>}
           {error&&<Banner kind="warn">{error}{needsRefresh&&<Button disabled={busy} onClick={refreshVersions}>重新读取声音与统计</Button>}</Banner>}
           <VoiceSource source={picker}/>
           {factory&&<>

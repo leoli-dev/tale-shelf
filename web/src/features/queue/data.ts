@@ -1,3 +1,4 @@
+import {qualityBlocked} from '../tts/quality.ts';
 import type {components} from '../../api/schema';
 import {factoryFailureSummary,factoryFullRetryAllowed,factoryJobSynthesizing,factoryJobTitle,factoryPhaseLabel,factoryRetryDecision,formatDeadline,isFactoryJob} from '../tts/factory.ts';
 export type Job=components['schemas']['Job'];
@@ -266,8 +267,7 @@ export function historyBatchTag(entries:readonly HistoryBatchEntry[],batchId:str
  return entries.find(entry=>entry.id===batchId)?.shortLabel;
 }
 export function batchMemberRetryable(job:Job){
- if(job.status!=='failed')return false;
- if(job.quality&&(job.quality.state==='review'||job.quality.exhausted||job.quality.needs_reauthorization||job.quality.state==='invalidated'))return false;
+ if(job.status!=='failed'||qualityBlocked(job))return false;
  if(isFactoryJob(job))return !job.needs_disposal&&job.phase!=='ready';
  return true;
 }
@@ -308,6 +308,10 @@ export function batchCommandMessage(view:QueueView,id:string,action:BatchAction,
  if(!batch)return {text:changed,pending:false};
  if(!batch.active_count)return {text:batch.status==='completed'?'这一批已完成。':batch.status==='ended'?'这一批已结束。':'这一批已取消。',pending:false};
  if(batch.status==='canceling')return {text:'正在取消这一批，当前步骤结束后停止。',pending:true};
+ if(action==='resume'){
+  const paused=view.active?.filter(j=>j.batch_id===id&&(j.status==='paused'||j.control==='pause')).length;
+  if(paused)return {text:`本批仍有 ${paused} 节暂停，请检查声音授权或逐节处理。`,pending:false,warn:true};
+ }
  return {text:action==='pause'&&batch.status==='paused'?'这一批已暂停，当前步骤结束后停下。':action==='resume'&&['running','queued'].includes(batch.status)?'这一批已继续。':changed,pending:false};
 }
 

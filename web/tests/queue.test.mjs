@@ -244,3 +244,25 @@ test('history batch summaries explicitly associate multiple batches in the same 
  const single=historyBatchEntries([jobs[0]]);
  assert.equal(historyBatchTag(single,'b1'),undefined);
 });
+
+test('history retry applies the same quality and automatic restrictions as individual jobs',async()=>{
+ const {batchMemberRetryable,historyBatchEntries}=await import('../src/features/queue/data.ts');
+ const blocked=[
+  {quality:{state:'passed',batch_hold:true}},
+  ...['missing','repeat','unavailable','reserved','invalidated'].map(state=>({quality:{state}})),
+  {automatic:{phase:'merging'}},
+ ].map((extra,i)=>({id:String(i),batch_id:'batch',status:'failed',...extra}));
+ assert.equal(blocked.some(batchMemberRetryable),false);
+ assert.equal(historyBatchEntries(blocked)[0].retryable,0);
+ assert.equal(historyBatchEntries([...blocked,{id:'retry',batch_id:'batch',status:'failed'}])[0].retryable,1);
+});
+
+test('batch resume reports members still paused after a revoked grant',async()=>{
+ const {batchCommandMessage}=await import('../src/features/queue/data.ts');
+ const view={batches:[{id:'b',active_count:2,status:'queued'}],active:[
+  {batch_id:'b',status:'queued'},{batch_id:'b',status:'paused'},{batch_id:'other',status:'paused'},
+ ]};
+ const result=batchCommandMessage(view,'b','resume');
+ assert.equal(result.warn,true);
+ assert.match(result.text,/仍有 1 节暂停.*声音授权/);
+});

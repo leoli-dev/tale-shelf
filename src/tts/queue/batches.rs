@@ -2759,7 +2759,16 @@ async fn execute_control_chunk(
                         .map_err(internal)?;
                 } else if status == "paused" && !quality::blocked(tx, row.get("id"), status).await?
                 {
-                    apply_control(tx, owner, row.get("id"), action).await?;
+                    // Revoked clone permissions or a changed reference are local
+                    // to this member. Leave it paused, including its call ledger.
+                    let mut member = sqlx::Connection::begin(&mut *tx).await.map_err(internal)?;
+                    match apply_control(&mut member, owner, row.get("id"), action).await {
+                        Ok(()) => member.commit().await.map_err(internal)?,
+                        Err(err) if err.status().is_client_error() => {
+                            member.rollback().await.map_err(internal)?;
+                        }
+                        Err(err) => return Err(err),
+                    }
                 }
             } else if action == "cancel" || status != "paused" {
                 apply_control(tx, owner, row.get("id"), action).await?;
@@ -2816,48 +2825,63 @@ pub(crate) async fn drain_pending_controls(
     .fetch_all(pool)
     .await
     .map_err(internal)?;
+    let mut failure = None;
     for (batch_id, owner) in pending {
-        let mut wav_cache = super::factory::WavVerificationCache::new();
-        loop {
-            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(internal)?;
-            let row = sqlx::query(
-                "SELECT control_epoch, pending_control, pending_control_ord, pending_control_job_id
-                 FROM tts_batches WHERE id=? AND owner_id=?",
-            )
-            .bind(&batch_id)
-            .bind(&owner)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(internal)?;
-            let Some(row) = row else {
-                tx.commit().await.map_err(internal)?;
-                break;
-            };
-            let Some(action) = row.get::<Option<String>, _>("pending_control") else {
-                tx.commit().await.map_err(internal)?;
-                break;
-            };
-            let epoch: i64 = row.get("control_epoch");
-            let cursor_ord: i64 = row.get("pending_control_ord");
-            let cursor_job_id: String = row.get("pending_control_job_id");
-            let step = execute_control_chunk(
-                &mut tx,
-                files,
-                &batch_id,
-                &owner,
-                &action,
-                epoch,
-                cursor_ord,
-                &cursor_job_id,
-                &mut wav_cache,
-            )
-            .await?;
-            tx.commit().await.map_err(internal)?;
-            if !step.has_more {
-                break;
-            }
-            tokio::task::yield_now().await;
+        // A broken checkpoint must not block other owners' pause/cancel.
+        // Keep its cursor for the next pass and surface the error afterwards.
+        if let Err(err) = drain_batch_control(pool, files, &batch_id, &owner).await {
+            failure.get_or_insert(err);
         }
+    }
+    failure.map_or(Ok(()), Err)
+}
+
+async fn drain_batch_control(
+    pool: &sqlx::SqlitePool,
+    files: &crate::files::Files,
+    batch_id: &str,
+    owner: &str,
+) -> Result<(), ApiError> {
+    let mut wav_cache = super::factory::WavVerificationCache::new();
+    loop {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(internal)?;
+        let row = sqlx::query(
+            "SELECT control_epoch, pending_control, pending_control_ord, pending_control_job_id
+                 FROM tts_batches WHERE id=? AND owner_id=?",
+        )
+        .bind(batch_id)
+        .bind(owner)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?;
+        let Some(row) = row else {
+            tx.commit().await.map_err(internal)?;
+            break;
+        };
+        let Some(action) = row.get::<Option<String>, _>("pending_control") else {
+            tx.commit().await.map_err(internal)?;
+            break;
+        };
+        let epoch: i64 = row.get("control_epoch");
+        let cursor_ord: i64 = row.get("pending_control_ord");
+        let cursor_job_id: String = row.get("pending_control_job_id");
+        let step = execute_control_chunk(
+            &mut tx,
+            files,
+            batch_id,
+            owner,
+            &action,
+            epoch,
+            cursor_ord,
+            &cursor_job_id,
+            &mut wav_cache,
+        )
+        .await?;
+        tx.commit().await.map_err(internal)?;
+        if !step.has_more {
+            break;
+        }
+        tokio::task::yield_now().await;
     }
     Ok(())
 }
@@ -2886,14 +2910,24 @@ pub(super) async fn control(
     let now = crate::auth::now_ms();
     let existing_epoch: i64 = batch_row.get("control_epoch");
     let existing_pending: Option<String> = batch_row.get("pending_control");
-    let (effective_action, my_epoch, start_ord, start_job_id) = if existing_pending.as_deref()
-        == Some("cancel")
-        && action != "cancel"
+    // Retry only touches failed members. It cannot replace a pending
+    // pause/resume cursor, even when there are no failed members to retry.
+    if let Some(pending) = existing_pending.as_deref() {
+        if (action == "retry" && pending != "retry") || (pending == "retry" && action == "resume") {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "BATCH_CONTROL_BUSY",
+                "该批次正在处理其他操作，请稍后重试。",
+                RequestId,
+            ));
+        }
+    }
+    let (effective_action, my_epoch, start_ord, start_job_id) = if let Some(pending) =
+        existing_pending.filter(|pending| pending == "cancel" || *pending == action)
     {
-        // An in-flight cancellation is final: pause/resume/retry cannot supersede
-        // or resurrect it. Cooperatively finish draining the pending cancellation.
+        // Repeated controls join the same cursor. Cancellation is final.
         (
-            "cancel".to_owned(),
+            pending,
             existing_epoch,
             batch_row.get::<i64, _>("pending_control_ord"),
             batch_row.get::<String, _>("pending_control_job_id"),

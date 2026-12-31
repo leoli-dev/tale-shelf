@@ -300,6 +300,12 @@ impl Worker {
                 return Err(AdapterError::InvalidRequest(String::new()));
             }
             tx.commit().await.map_err(unavailable)?;
+        } else if !self
+            .boundary(job.get("id"))
+            .await
+            .map_err(|_| AdapterError::Unavailable(String::new()))?
+        {
+            return Err(AdapterError::InvalidRequest(String::new()));
         }
         let binding = adapter.ensure_reference_voice(ctx, &payload).await?;
         if binding.remote_voice_id.is_empty() || binding.remote_voice_id.chars().count() > 200 {

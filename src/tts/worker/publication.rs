@@ -124,7 +124,7 @@ impl Worker {
             let Some(j) = self.owned(&mut tx, id).await? else {
                 return Ok(());
             };
-            if j.get::<Option<&str>, _>("control").is_some()
+            if j.get::<Option<&str>, _>("effective_control").is_some()
                 || (j.get::<bool, _>("user_paused") && j.get::<&str, _>("kind") != "demo")
                 || (planned
                     && crate::tts::queue::quality::invalid_snapshot(&mut tx, id)

@@ -99,9 +99,10 @@ export function Queue({api,headerActions,actor}:RouteProps){
    await refresh();
    if(action==='retry'&&(tab==='done'||tab==='failed'))await history.refresh();
 
-  } catch {
+  } catch(e) {
    const verb={pause:'暂停',resume:'继续',cancel:'取消',retry:'重试失败'}[action];
-   setBatchMessages(previous=>({...previous,[id]:{pending:false,warn:true,text:'没能'+verb+'这一批，请稍后再试。'}}));
+   const text=e instanceof ApiError&&e.code==='BATCH_CONTROL_BUSY'?e.message:'没能'+verb+'这一批，请稍后再试。';
+   setBatchMessages(previous=>({...previous,[id]:{pending:false,warn:true,text}}));
    throw new Error('批次操作未完成');
   } finally {setBusy(false);setInFlightBatches(ids=>new Set([...ids].filter(value=>value!==id)));}
  }

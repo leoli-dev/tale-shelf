@@ -94,7 +94,7 @@ impl Worker {
         let Some(job) = self.owned(&mut tx, id).await? else {
             return Ok(());
         };
-        if job.get::<Option<&str>, _>("control") == Some("cancel") {
+        if job.get::<Option<&str>, _>("effective_control") == Some("cancel") {
             self.boundary_in(&mut tx, id).await?;
             tx.commit().await?;
             return Ok(());
@@ -109,7 +109,7 @@ impl Worker {
         let Some(job) = self.owned(&mut tx, id).await? else {
             return Ok(());
         };
-        if job.get::<Option<&str>, _>("control") == Some("cancel") {
+        if job.get::<Option<&str>, _>("effective_control") == Some("cancel") {
             self.boundary_in(&mut tx, id).await?;
             tx.commit().await?;
             return Ok(());
@@ -132,7 +132,7 @@ impl Worker {
         let Some(job) = self.owned(&mut tx, id).await? else {
             return Ok(());
         };
-        if job.get::<Option<&str>, _>("control") == Some("cancel") {
+        if job.get::<Option<&str>, _>("effective_control") == Some("cancel") {
             self.boundary_in(&mut tx, id).await?;
             tx.commit().await?;
             return Ok(());
@@ -377,9 +377,9 @@ impl Worker {
                 tx.commit().await?;
                 return self.execute_factory_ready(id).await;
             }
-            let paused = job.get::<Option<&str>, _>("control") == Some("pause")
+            let paused = job.get::<Option<&str>, _>("effective_control") == Some("pause")
                 || job.get::<bool, _>("user_paused");
-            if job.get::<Option<&str>, _>("control") == Some("cancel") {
+            if job.get::<Option<&str>, _>("effective_control") == Some("cancel") {
                 self.boundary_in(&mut tx, id).await?;
                 tx.commit().await?;
                 return Ok(());
@@ -528,7 +528,7 @@ impl Worker {
         let Some(job) = self.owned(&mut tx, id).await? else {
             return Ok(());
         };
-        if job.get::<Option<&str>, _>("control") == Some("cancel") {
+        if job.get::<Option<&str>, _>("effective_control") == Some("cancel") {
             self.boundary_in(&mut tx, id).await?;
             tx.commit().await?;
             return Ok(());
@@ -556,7 +556,7 @@ impl Worker {
             tx.commit().await?;
             return Ok(());
         }
-        let paused = job.get::<Option<&str>, _>("control") == Some("pause")
+        let paused = job.get::<Option<&str>, _>("effective_control") == Some("pause")
             || job.get::<bool, _>("user_paused");
         if phase == "pending" && paused {
             self.boundary_in(&mut tx, id).await?;
@@ -622,7 +622,7 @@ impl Worker {
         let Some(job) = self.owned(&mut tx, id).await? else {
             return Ok(());
         };
-        if job.get::<Option<&str>, _>("control") == Some("cancel") {
+        if job.get::<Option<&str>, _>("effective_control") == Some("cancel") {
             self.boundary_in(&mut tx, id).await?;
             tx.commit().await?;
             return Ok(());

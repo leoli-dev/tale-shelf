@@ -768,6 +768,30 @@ async fn export_contract_fixtures_batches_and_owner_scoping() {
         json!({"path":"/books/{id}/generate-batch/preview","method":"post","status":200,"request":input,"response":preview}),
         json!({"path":"/books/{id}/generate-batch","method":"post","status":201,"request":input,"response":v}),
     ];
+    sqlx::query(
+        "UPDATE tts_batches SET pending_control='pause', admission_state='admitting' WHERE id=?",
+    )
+    .bind(batch)
+    .execute(&a.f.pool)
+    .await
+    .unwrap();
+    let (status, conflict) = a
+        .call("POST", &format!("/batches/{batch}/retry"), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    wires.push(json!({"path":"/batches/{id}/retry","method":"post","status":409,"request":null,"response":conflict}));
+    let request =
+        json!({"job_ids":a.call("GET","/queue",Value::Null).await.1["batches"][0]["job_ids"]});
+    let (status, conflict) = a.call("PUT", "/queue/order", request.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    wires.push(json!({"path":"/queue/order","method":"put","status":409,"request":request,"response":conflict}));
+    sqlx::query(
+        "UPDATE tts_batches SET pending_control=NULL, admission_state='committed' WHERE id=?",
+    )
+    .bind(batch)
+    .execute(&a.f.pool)
+    .await
+    .unwrap();
     for action in ["pause", "resume", "cancel"] {
         let (s, b) = a
             .call("POST", &format!("/batches/{batch}/{action}"), Value::Null)
@@ -1959,6 +1983,38 @@ async fn batch_control_version_isolation_cancel_no_resurrection_and_crash_recove
         "stale pause must not pause chunk 2 after resume"
     );
 
+    // A no-op retry must not consume the pending pause cursor.
+    {
+        let _hook = crate::tts::queue::batches::test_hooks::install_control(
+            &batch_b,
+            "pause",
+            std::sync::Arc::new(|_| {
+                Box::pin(async { crate::tts::queue::batches::test_hooks::HookAction::AbortCrash })
+            }),
+        );
+        assert_eq!(
+            b.call("POST", &format!("/batches/{batch_b}/pause"), Value::Null)
+                .await
+                .0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+    let (status, body) = b
+        .call("POST", &format!("/batches/{batch_b}/retry"), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "BATCH_CONTROL_BUSY");
+    let worker_b = crate::tts::worker::Worker::new(b.f.pool.clone(), b.f.files.clone());
+    assert!(worker_b.claim().await.unwrap().is_none());
+    worker_b.recover().await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM tts_jobs WHERE status='paused'")
+            .fetch_one(&b.f.pool)
+            .await
+            .unwrap(),
+        2163
+    );
+
     // 3. Interrupted cancel recovery: Worker refuses to claim un-canceled tail,
     // pause/resume cannot supersede pending cancel, and Worker::recover() drains it.
     let c = AudioFixture::new().await;
@@ -2090,4 +2146,92 @@ async fn batch_replay_compat_with_legacy_cache_missing_chunks() {
     assert_eq!(body["skipped"], 1);
     assert_eq!(body["already_queued"], 0);
     assert_eq!(body["chunks"], 1);
+}
+
+#[tokio::test]
+async fn batch_admitting_preserves_rank_reservation_and_key_after_late_pause() {
+    let a = AudioFixture::new().await;
+    a.add_sections(2000).await;
+    let generation = a.selection(&a.m, "fake-high", json!({})).await;
+    let path = format!("/sections/{}/generate", a.s);
+    let (status, first) = call(
+        &a.f,
+        &a.c,
+        &a.t,
+        "POST",
+        &path,
+        Some("rank-first"),
+        generation.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let key = "admission-still-live";
+    let input = a.batch_input().await;
+    {
+        let _hook = crate::tts::queue::batches::test_hooks::install(
+            key,
+            std::sync::Arc::new(|_| {
+                Box::pin(async { crate::tts::queue::batches::test_hooks::HookAction::AbortCrash })
+            }),
+        );
+        assert_eq!(
+            a.batch(input.clone(), key).await.0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+    let (_, view) = a.call("GET", "/queue", Value::Null).await;
+    let batch = view["batches"][0]["id"].as_str().unwrap();
+    let mut ids = view["batches"][0]["job_ids"].as_array().unwrap().clone();
+    assert_eq!(ids.len(), 2000);
+    ids.push(first["id"].clone());
+    for body in [
+        json!({"scope":"units","expected_order":view["order_version"],"job_ids":ids}),
+        json!({"job_ids":ids}),
+    ] {
+        let (status, error) = a.call("PUT", "/queue/order", body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{error}");
+        assert_eq!(error["error"]["code"], "BATCH_ORDER_BUSY");
+    }
+    // Simulate the pause at hour 23, then cleanup at hour 25. The original
+    // reservation is old, but the last checkpoint is only two hours old.
+    let hour = 3_600_000;
+    let now = crate::auth::now_ms();
+    sqlx::query("UPDATE idempotency_keys SET created_at_ms=? WHERE key=?")
+        .bind(now - 25 * hour)
+        .bind(key)
+        .execute(&a.f.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        a.call("POST", &format!("/batches/{batch}/pause"), Value::Null)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    sqlx::query("UPDATE tts_batches SET created_at_ms=?,updated_at_ms=? WHERE id=?")
+        .bind(now - 25 * hour)
+        .bind(now - 2 * hour)
+        .bind(batch)
+        .execute(&a.f.pool)
+        .await
+        .unwrap();
+    crate::tts::worker::Worker::new(a.f.pool.clone(), a.f.files.clone())
+        .cleanup()
+        .await
+        .unwrap();
+    let (status, err) = call(&a.f, &a.c, &a.t, "POST", &path, Some(key), generation).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(err["error"]["code"], "IDEMPOTENCY_KEY_REUSED");
+    let (status, result) = a.batch(input, key).await;
+    assert_eq!(status, StatusCode::CREATED, "{result}");
+    assert_eq!(result["batch_id"], batch);
+    assert_eq!(result["queued"], 2001);
+    let order: Vec<(String, String)> =
+        sqlx::query_as("SELECT id,status FROM tts_jobs ORDER BY queue_rank")
+            .fetch_all(&a.f.pool)
+            .await
+            .unwrap();
+    assert_eq!(order[0].0, first["id"]);
+    assert_eq!(order.len(), 2002);
+    assert!(order[1..].iter().all(|(_, status)| status == "paused"));
 }

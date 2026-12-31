@@ -3,6 +3,8 @@ import type { SessionContext } from './session';
 import {factoryDiagnosticMessage,parseFactoryDiagnostic,type FactoryDiagnostic} from './diagnostic.ts';
 
 const problemMessages={
+  BATCH_CONTROL_BUSY:'该批次正在处理其他操作，请稍后重试。',
+  BATCH_ORDER_BUSY:'批量任务正在加入队列，请稍后再调整顺序。',
   IMPORT_REPLACEMENTS_UNCONFIRMED:'需要替换的符号已变化，请重新核对后再确认。',
   WORKFLOW_CONNECT:'TaleShelf 服务器无法连接所选服务，请检查地址、端口和访问权限。',
   WORKFLOW_INVALID:'工作流配置不可用，请核对当前服务和授权范围。',
@@ -53,6 +55,7 @@ export function isSessionFailure(error: unknown): boolean {
 
 function errorFor(status: number, body: unknown): ApiError {
   body = typeof body === 'object' && body !== null && 'error' in body ? body.error : undefined;
+  const batchId=typeof body==='object'&&body!==null&&'batch_id' in body&&typeof body.batch_id==='string'&&body.batch_id.trim()?body.batch_id:undefined;
   const code = typeof body === 'object' && body !== null && 'code' in body ? body.code : undefined;
   const retryable = typeof body === 'object' && body !== null && 'retryable' in body && typeof body.retryable === 'boolean' ? body.retryable : undefined;
   // Backend problem messages are fixed, sanitized literals; keep one as
@@ -89,7 +92,7 @@ function errorFor(status: number, body: unknown): ApiError {
     const error=new ApiError('http', message, status, known, retryable, safeDetail);
     if(diagnostic)error.diagnostic=diagnostic;
     if(known==="JOB_EXISTS"&&typeof body==="object"&&body!==null&&"job_id" in body&&typeof body.job_id==="string")error.jobId=body.job_id;
-    if(typeof body==="object"&&body!==null&&"batch_id" in body&&typeof body.batch_id==="string"&&body.batch_id)error.batchId=body.batch_id;
+    error.batchId=batchId;
     if(known==="REFERENCE_VOICE_IN_USE"&&typeof body==="object"&&body!==null&&"affected_jobs" in body&&typeof body.affected_jobs==="number"&&Number.isSafeInteger(body.affected_jobs))error.affectedJobs=body.affected_jobs;
     if((status===422&&known==='VALIDATION_FAILED'||status===409&&known==='PRESET_NAME_TAKEN')&&typeof body==='object'&&body!==null&&'field_errors' in body&&Array.isArray(body.field_errors)){
       const fields:Record<string,string>=Object.create(null);
@@ -100,7 +103,9 @@ function errorFor(status: number, body: unknown): ApiError {
   }
   const message = status === 401 ? '请重新登录。' : status === 403 ? '没有权限执行此操作。' :
     status === 404 ? '找不到请求的内容。' : status === 429 ? '请求过于频繁，请稍后再试。' : '请求未完成，请稍后再试。';
-  return new ApiError('http', message, status, undefined, retryable);
+  const error=new ApiError('http', message, status, undefined, retryable);
+  error.batchId=batchId;
+  return error;
 }
 
 type RequestOptions = { keepalive?: boolean; authorizationFeedback?: 'caller'; method?: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; headers?: HeadersInit; body?: BodyInit; signal?: AbortSignal; pathParams?: Record<string, string>; query?: Record<string, string> };

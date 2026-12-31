@@ -45,35 +45,22 @@ export function QueueHistory({items, reorder, busy, act, batchRetry}: {
           <BookCover title={job.book_title ?? ''} src={job.book_cover_url ?? undefined} variant="shelf"/>
           <span className="t">
             <a className="book" href={bookLink(job)} title={job.book_title ?? undefined}>{job.book_title}</a>
-            <small>{count} 节 · 最近 {finishedTime(last)}</small>
+            <small>当前显示 {count} 节 · 最近 {finishedTime(last)}</small>
           </span>
-          {batchRetry && batchEntries.length === 1 && (() => {
-            const entry = batchEntries[0];
-            return <Button
-              key={entry.id}
-              className="p0-small"
-              data-batch-id={entry.id}
-              disabled={busy || entry.retryable === 0}
-              title={busy ? '正在处理，请稍候' : entry.retryable === 0 ? '当前失败任务需先清理或逐节处理' : '统一重试该批次内全部可重试的失败任务'}
-              onClick={() => void batchRetry(entry.id).catch(() => {})}
-            >
-              重试本批失败
-            </Button>;
-          })()}
           <a className="ts-button p0-small" href={bookLink(job)}>打开书页</a>
         </header>
-        {batchRetry && multiBatch && <div className="queue-history-batches" role="group" aria-label="同书各批次失败重试">
+        {batchRetry && batchEntries.length > 0 && <div className="queue-history-batches" role="group" aria-label="整批重试失败任务">
+          <small id={`batch-retry-scope-${job.id}`}>整批重试会处理该批次所有可重试的失败任务，包括筛选范围外和未加载的任务。语音工厂可能执行完全重试并再次计费。</small>
           {batchEntries.map(entry => <Button
             key={entry.id}
             className="p0-small"
             data-batch-id={entry.id}
+            aria-describedby={`batch-retry-scope-${job.id}`}
             disabled={busy || entry.retryable === 0}
-            title={busy ? '正在处理，请稍候' : entry.retryable === 0 ? `${entry.shortLabel}当前失败任务需先清理或逐节处理` : `统一重试${entry.shortLabel}内全部可重试的失败任务（当前显示 ${entry.retryable}/${entry.total} 节）`}
+            title={busy ? '正在处理，请稍候' : entry.retryable === 0 ? '当前显示的任务需先清理或逐节处理，可清除筛选或加载更多记录' : '重试整批可重试的失败任务，包括未显示的任务，可能完全重试并再次计费'}
             onClick={() => void batchRetry(entry.id).catch(() => {})}
           >
-            {entry.retryable === entry.total
-              ? `重试${entry.shortLabel} 失败（${entry.total} 节）`
-              : `重试${entry.shortLabel} 失败（可重试 ${entry.retryable}/${entry.total} 节）`}
+            {multiBatch ? `${entry.shortLabel} · 整批重试` : '重试本批失败'}
           </Button>)}
         </div>}
         <div className="queue-history-chapters">

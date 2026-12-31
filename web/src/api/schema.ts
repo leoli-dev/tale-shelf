@@ -1,5 +1,5 @@
 /**
- * 源文件 SHA-256： 84f6ce6b202b4f2165ae7ae2a94c9bdbe3570364650c097af6407c74ab1fe101
+ * 源文件 SHA-256： fd4eba0e84fccbe691ed6c995c08514849088fd52239c80a38d5a1882f8a8e89
  * 生成命令 npm run api:generate
  * 校验命令 npm run api:check
  */
@@ -1315,7 +1315,7 @@ export interface paths {
         get?: never;
         /**
          * 调整队列顺序
-         * @description 省略 scope 时 job_ids 须完整排列本人的 queued、retry_wait、paused 分节任务。standalone 仅排列不属于批次的这类任务，按优先级在原有位置间交换，顺序由 queue_rank、created_at_ms、id 确定。批次和其他用户的相对位置保持不变，优先复用已有独立排名，必要时拆分并列排名。返回最新 QueueView。units 只排列本人没有控制请求的可移动 queued、retry_wait 任务。暂停、运行、包含不可移动活动成员的批次及成员已交错的活动批次均固定。批内成员须按 batch_ordinal 连续排列。各优先级内复用可移动位置，保持固定任务和其他用户的相对顺序。成员变化时整次拒绝。写入事务中 expected_order 必须等于当前 order_version，成员相同但顺序已过期时在修改前返回 412。
+         * @description 省略 scope 时 job_ids 须完整排列本人的 queued、retry_wait、paused 分节任务。standalone 仅排列不属于批次的这类任务，按优先级在原有位置间交换，顺序由 queue_rank、created_at_ms、id 确定。批次和其他用户的相对位置保持不变，优先复用已有独立排名，必要时拆分并列排名。返回最新 QueueView。units 只排列本人没有控制请求的可移动 queued、retry_wait 任务。暂停、运行、包含不可移动活动成员的批次及成员已交错的活动批次均固定。批内成员须按 batch_ordinal 连续排列。各优先级内复用可移动位置，保持固定任务和其他用户的相对顺序。成员变化时整次拒绝。写入事务中 expected_order 必须等于当前 order_version，成员相同但顺序已过期时在修改前返回 412。批量仍在写入时，暂缓本账号的整队重排和单元移动。若交换并列排名需要全局重编号，须等所有预留排名释放。
          */
         put: operations["order_queue"];
         post?: never;
@@ -1685,7 +1685,7 @@ export interface paths {
         put?: never;
         /**
          * 提交批量生成
-         * @description 提交前只读预检范围、声音授权与逐节校验，避免确定性校验错误产生脏数据；首片事务固定有序范围、节修订、有效声音配置并在全局幂等表预留 Idempotency-Key，避免跨片移动章节漏排、改预设混音或其他接口抢占幂等键；写入阶段自动分事务切片，每事务最多新增 2,000 个任务，归属同一个逻辑 batch_id，并返回写入批数 chunks（旧缓存重放缺失时补全为 1）。若后续切片遇到不可恢复的确定性 4xx 错误，会安全收口已提交首片、持久化可重放的带 batch_id 错误结果并释放书锁，同键重放不会重复建批。优先排除已有当前修订音频的节，再排除完全一致的活动任务。即使 skip_existing=false，仍按与单节及重试相同的完整条件去重，包括用户、修订、来源、模型、冻结参考声音、规范化选项和位置规则。批量任务没有位置规则，不与带规则的单节任务冲突。启用 X-TTS-Planner 时仍保持最多 32 节上限。空结果不写入；断线或中断后携带同一 Idempotency-Key 可继续完成或重放原结果，不更改图书默认值。
+         * @description 提交前只读预检范围、声音授权与逐节校验，避免确定性校验错误产生脏数据；首片事务固定有序范围、节修订、有效声音配置并在全局幂等表预留 Idempotency-Key，避免跨片移动章节漏排、改预设混音或其他接口抢占幂等键；写入阶段自动分事务切片，每事务最多新增 2,000 个任务，归属同一个逻辑 batch_id，并返回写入批数 chunks（旧缓存重放缺失时补全为 1）。若后续切片遇到不可恢复的确定性 4xx 错误，会安全收口已提交首片、持久化可重放的带 batch_id 错误结果并释放书锁，同键重放不会重复建批。确认部分入队后，核对剩余范围并用新键提交。仍在写入的批次保留全局幂等键。优先排除已有当前修订音频的节，再排除完全一致的活动任务。即使 skip_existing=false，仍按与单节及重试相同的完整条件去重，包括用户、修订、来源、模型、冻结参考声音、规范化选项和位置规则。批量任务没有位置规则，不与带规则的单节任务冲突。启用 X-TTS-Planner 时仍保持最多 32 节上限。空结果不写入；断线或中断后携带同一 Idempotency-Key 可继续完成或重放原结果，不更改图书默认值。
          */
         post: operations["generate_batch"];
         delete?: never;
@@ -1705,7 +1705,7 @@ export interface paths {
         put?: never;
         /**
          * 暂停批次
-         * @description 暂停排队任务或请求在当前片段结束后暂停。若运行任务的取消已受理，返回 200 和未变更的任务，继续等待取消。
+         * @description 暂停整批。首个控制事务提交后，尚未处理到的运行任务也不得发起新的合成或发布成品。已发出的请求可收尾，后续写入的成员以暂停状态加入。已受理的取消优先。
          */
         post: operations["pause_batch"];
         delete?: never;
@@ -1725,7 +1725,7 @@ export interface paths {
         put?: never;
         /**
          * 继续批次
-         * @description 暂停排队任务或请求在当前片段结束后暂停。若运行任务的取消已受理，返回 200 和未变更的任务，继续等待取消。
+         * @description 继续整批。需要单独确认、质检阻断、声音授权撤回或参考音失效的成员保留暂停，不影响其他成员。已受理的取消优先。
          */
         post: operations["resume_batch"];
         delete?: never;
@@ -1745,7 +1745,7 @@ export interface paths {
         put?: never;
         /**
          * 取消批次
-         * @description 取消批次中未完成的任务；若批次仍在分事务写入中，同时终止后续切片并锁定幂等结果，防止重放复活。
+         * @description 取消批次中未完成的任务。首个控制事务提交后禁止新的合成与发布，终止后续写入并固定幂等结果。已完成的成品保留。
          */
         post: operations["cancel_batch"];
         delete?: never;
@@ -1765,7 +1765,7 @@ export interface paths {
         put?: never;
         /**
          * 重试批次中的失败任务
-         * @description 按目录顺序分事务（每事务最多 2,000 条）统一重试本批次内可重试的失败成员。Factory 失败成员优先按当前可复用轮次重试，复用已过期或不可复用时自动回退为完全重试；待清理（needs_disposal）、质检阻断、纯检查任务、授权失效或已有相同活动任务的成员会被跳过而不中断整批。返回最新 QueueView。
+         * @description 按目录顺序分事务（每事务最多 2,000 条）统一重试本批次内可重试的失败成员。Factory 失败成员优先按当前可复用轮次重试，复用已过期或不可复用时自动回退为完全重试；待清理（needs_disposal）、质检阻断、纯检查任务、授权失效或已有相同活动任务的成员会被跳过而不中断整批。返回最新 QueueView。重试范围包括当前筛选和分页之外的成员，完全重试可能再次计费。
          */
         post: operations["retry_batch"];
         delete?: never;
@@ -13574,7 +13574,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description 请求失败 */
+            /** @description BATCH_ORDER_BUSY 表示批量写入仍在预留队列排名，请稍后再调整。 */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -16130,7 +16130,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description 请求失败 */
+            /** @description 整批重试尚未完成时返回 BATCH_CONTROL_BUSY。 */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -16338,7 +16338,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description 请求失败 */
+            /** @description 暂停、继续或取消尚未完成时返回 BATCH_CONTROL_BUSY，原操作继续执行。 */
             409: {
                 headers: {
                     [name: string]: unknown;
