@@ -1,5 +1,6 @@
 //! 两阶段任务领取：先在只读连接预选，仅在确认存在候选时进入短写事务按主键复核并抢占。
 use super::{Result, Worker};
+use crate::worker_ops::Shutdown;
 use sqlx::{Acquire as _, SqliteConnection};
 use std::time::Duration;
 
@@ -186,6 +187,7 @@ enum Phase2Outcome {
     Claimed,
     Reorder,
     Retry,
+    Shutdown,
 }
 
 async fn read_candidate(
@@ -221,12 +223,23 @@ async fn verify_and_claim(
     candidate_id: &str,
     read_version: i64,
     allow_reorder: bool,
+    shutdown: &Shutdown,
 ) -> std::result::Result<Phase2Outcome, sqlx::Error> {
-    let mut tx = sqlx::Transaction::<sqlx::Sqlite>::begin(
-        &mut *conn,
-        Some(std::borrow::Cow::Borrowed("BEGIN IMMEDIATE")),
-    )
-    .await?;
+    if shutdown.is_triggered() {
+        return Ok(Phase2Outcome::Shutdown);
+    }
+    let mut tx = tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => return Ok(Phase2Outcome::Shutdown),
+        res = sqlx::Transaction::<sqlx::Sqlite>::begin(
+            &mut *conn,
+            Some(std::borrow::Cow::Borrowed("BEGIN IMMEDIATE")),
+        ) => res?,
+    };
+    if shutdown.is_triggered() {
+        tx.rollback().await?;
+        return Ok(Phase2Outcome::Shutdown);
+    }
     let now = crate::auth::now_ms();
     let eligible: Option<String> = sqlx::query_scalar(RECHECK_CANDIDATE_SQL)
         .bind(now)
@@ -269,21 +282,51 @@ impl Worker {
     }
 
     pub(in crate::tts) async fn claim_with_wait(&self) -> Result<(Option<String>, Duration)> {
-        self.claim_with_read_clock(crate::auth::now_ms).await
+        self.claim_with_wait_until(&Shutdown::never()).await
+    }
+
+    pub(in crate::tts) async fn claim_with_wait_until(
+        &self,
+        shutdown: &Shutdown,
+    ) -> Result<(Option<String>, Duration)> {
+        self.claim_with_read_clock_until(crate::auth::now_ms, shutdown)
+            .await
     }
 
     pub(in crate::tts) async fn claim_with_read_clock(
         &self,
-        mut now_ms: impl FnMut() -> i64,
+        now_ms: impl FnMut() -> i64,
     ) -> Result<(Option<String>, Duration)> {
-        let mut conn = self.pool.acquire().await?;
+        self.claim_with_read_clock_until(now_ms, &Shutdown::never())
+            .await
+    }
+
+    pub(in crate::tts) async fn claim_with_read_clock_until(
+        &self,
+        mut now_ms: impl FnMut() -> i64,
+        shutdown: &Shutdown,
+    ) -> Result<(Option<String>, Duration)> {
+        if shutdown.is_triggered() {
+            return Ok((None, Duration::ZERO));
+        }
+        let mut conn = tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => return Ok((None, Duration::ZERO)),
+            res = self.pool.acquire() => res?,
+        };
         let mut reorder_retries = 0usize;
 
         for _ in 0..MAX_CLAIM_ATTEMPTS {
+            if shutdown.is_triggered() {
+                return Ok((None, Duration::ZERO));
+            }
             let read_now = now_ms();
             let horizon = read_now.saturating_add(IDLE_WAIT_MS);
-            let (candidate, read_version, next_due) =
-                read_candidate(&mut conn, read_now, horizon).await?;
+            let (candidate, read_version, next_due) = tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => return Ok((None, Duration::ZERO)),
+                res = read_candidate(&mut conn, read_now, horizon) => res?,
+            };
             let Some(candidate_id) = candidate else {
                 // 回滚后扣除读事务耗时。已到期也退让 50 ms，空闲时最多等 2 秒再检查跨进程写入。
                 let remaining = next_due.unwrap_or(horizon).saturating_sub(now_ms());
@@ -295,6 +338,9 @@ impl Worker {
             if let Some(gate) = &self.claim_gate {
                 gate.pause_async().await;
             }
+            if shutdown.is_triggered() {
+                return Ok((None, Duration::ZERO));
+            }
 
             match verify_and_claim(
                 &mut conn,
@@ -302,12 +348,14 @@ impl Worker {
                 &candidate_id,
                 read_version,
                 reorder_retries < MAX_REORDER_RETRIES,
+                shutdown,
             )
             .await?
             {
                 Phase2Outcome::Claimed => return Ok((Some(candidate_id), Duration::ZERO)),
                 Phase2Outcome::Reorder => reorder_retries += 1,
                 Phase2Outcome::Retry => {}
+                Phase2Outcome::Shutdown => return Ok((None, Duration::ZERO)),
             }
         }
 

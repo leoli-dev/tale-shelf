@@ -193,6 +193,23 @@ docker run --rm -v "$PWD:/workspace:ro" -v /workspace/target \
 
 按[升级流程](redeploy.md)构建、演练、快照、迁移并保留回退路径。保留项目名、原始密钥环和 Caddy 的持久卷。移动目录时先停服，复制数据，保留属主和权限，再改 `.env`。Compose 只改变挂载位置，不会搬动数据。验收前保留旧目录。数据库格式不兼容的早期版本请用 [TXT 导出](legacy-export.md)。
 
+## 后台进程停止、恢复与日志
+
+`taleshelf worker` 收到 `SIGTERM` 或 `SIGINT` 后会执行有序停机，退出总耗时控制在 Compose 默认的 30 秒 `stop_grace_period` 之内：
+
+- **立即停领与退让锁等待**：收到信号后立刻停止领取新的语音合成、对齐和备份任务，并中断空闲轮询以及媒体锁、清理锁、SQLite 写锁等待。
+- **租约保护与恢复**：正在执行的语音合成与逐词对齐任务获得最长 10 秒收尾宽限；超时仍未结束时安全取消任务并显式回收，不提前清除 60 秒数据库租约，避免旧租约被其他进程抢占。租约到期后由原恢复流程重新排队或按不确定发送规则挂起。
+- **备份中断与续跑**：尚未领取的排队备份保持 `queued` 不被误伤；若在复制或打包阶段收到停机信号，会在文件或分块边界退出，不误报 `ready`，也不影响其他排队备份。重启后后台持锁将中断的 `running` 记录标为失败并回收已知暂存与未完成归档，未知目录和归档保持不动。
+
+后台进程通过标准错误输出脱敏的结构化 `key=value` 日志，便于用 `ts logs worker` 检索：
+
+| 前缀 | 字段 | 说明 |
+| --- | --- | --- |
+| `worker_error` | `op`、`id`（仅规范 UUID，无则省略）、`err_kind`、`detail`、`sqlite_code`、`io_kind`、`errno` | 记录操作错误，包含 SQLx SQLite 数字码（如忙锁 `5`、触发器约束 `1811`）和 I/O 类型/系统错误码。 |
+| `worker_event` | `op`、`signal`、`task`、`slot`、`id`、`reason`、`remaining` | 记录停机信号（`sigterm`/`sigint`）、各子任务退出原因（`shutdown`/`unexpected_exit`/`cancelled`/`panic`）与回收结果。 |
+
+常见 `op` 包括：`tts_claim`、`tts_execute`、`tts_recover`、`tts_cleanup`、`tts_health`、`factory_cleanup`、`alignment_claim`、`alignment_execute`、`alignment_recover`、`backup_maintenance`、`backup_build`、`backup_scratch_cleanup`、`backup_archive_cleanup`、`worker_shutdown`、`worker_task_exit`、`worker_shutdown_complete`。日志不会输出原始错误文本、正文内容、服务地址、响应正文、内部路径、凭据、非规范编号或 panic 载荷。
+
 ## 命令行
 
 | 命令 | 用途 |

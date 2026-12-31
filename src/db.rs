@@ -6,7 +6,7 @@ use sqlx::{
 };
 use std::{path::Path, time::Duration};
 pub(crate) static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 async fn connect(path: &Path, create: bool) -> Result<SqlitePool> {
     Ok(SqlitePoolOptions::new()
         .max_connections(4)

@@ -1,8 +1,14 @@
 use super::*;
+use crate::worker_ops::{begin_immediate_cancellable, Shutdown, WorkerOpError};
 impl Worker {
     pub async fn recover(&self) -> Result<()> {
+        self.recover_until(&Shutdown::never()).await
+    }
+    pub(crate) async fn recover_until(&self, shutdown: &Shutdown) -> Result<()> {
         // Preserve pending controls across a crash, including a cancel during a request.
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let Some(mut tx) = begin_immediate_cancellable(&self.pool, shutdown).await? else {
+            return Ok(());
+        };
         let now = crate::auth::now_ms();
         // Includes paused and unpublished work. Do not retire a failed
         // parent while the fate of its replacement is still unknown.
@@ -25,9 +31,12 @@ impl Worker {
         sqlx::query("UPDATE tts_jobs SET status=CASE control WHEN 'cancel' THEN 'canceled' WHEN 'pause' THEN 'paused' ELSE 'queued' END,finished_at_ms=CASE WHEN control='cancel' THEN ? ELSE NULL END,chunks_total=CASE WHEN control='cancel' THEN 0 ELSE chunks_total END,chunks_done=CASE WHEN control='cancel' THEN 0 ELSE chunks_done END,chars_total=CASE WHEN control='cancel' THEN 0 ELSE chars_total END,chars_done=CASE WHEN control='cancel' THEN 0 ELSE chars_done END,control=NULL,lease_owner=NULL,lease_expires_at_ms=NULL,updated_at_ms=? WHERE status='running' AND lease_expires_at_ms<=?").bind(now).bind(now).bind(now).execute(&mut *tx).await?;
         sqlx::query("UPDATE tts_jobs SET status='paused',error_code='QUALITY_UNCERTAIN',error_message='请重新确认修复费用' WHERE status IN ('queued','retry_wait') AND EXISTS(SELECT 1 FROM tts_quality WHERE job_id=tts_jobs.id AND (inflight IS NOT NULL OR tts_jobs.error_code='QUALITY_UNCERTAIN'))").execute(&mut *tx).await?;
         tx.commit().await?;
+        if shutdown.is_triggered() {
+            return Ok(());
+        }
         crate::tts::queue::batches::drain_pending_controls(&self.pool, &self.files)
             .await
-            .map_err(|e| format!("batch control recovery failed: {}", e.code()))?;
+            .map_err(|e| WorkerOpError::BatchControl { code: e.code() })?;
         Ok(())
     }
     pub async fn health(&self) -> Result<()> {
@@ -49,7 +58,7 @@ impl Worker {
                     continue;
                 };
                 let ring = crate::crypto::MasterKeyRing::load(std::path::Path::new(&key))
-                    .map_err(|_| "keyring unavailable")?;
+                    .map_err(|_| WorkerOpError::KeyringUnavailable)?;
                 Some(secrets::decrypt(
                     &ring,
                     uuid::Uuid::parse_str(p.get("id"))?,
@@ -80,13 +89,19 @@ impl Worker {
         Ok(())
     }
     pub async fn cleanup(&self) -> Result<()> {
+        self.cleanup_until(&Shutdown::never()).await
+    }
+    pub(crate) async fn cleanup_until(&self, shutdown: &Shutdown) -> Result<()> {
+        if shutdown.is_triggered() {
+            return Ok(());
+        }
         let now = crate::auth::now_ms();
-        crate::import::expire(&self.pool, now)
-            .await
-            .map_err(|_| "import cleanup failed")?;
+        crate::import::expire(&self.pool, now).await?;
         // Keep section history and entire inactive batches for thirty days.
         // Non-section jobs retain their original seven-day policy.
-        let mut retention = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let Some(mut retention) = begin_immediate_cancellable(&self.pool, shutdown).await? else {
+            return Ok(());
+        };
         // Settle crashed admitting batches older than 24 hours so they release
         // book admission locks, idempotency keys, frozen plans and reserved queue ranks.
         sqlx::query(
@@ -139,11 +154,13 @@ impl Worker {
         .execute(&mut *retention)
         .await?;
         retention.commit().await?;
+        if shutdown.is_triggered() {
+            return Ok(());
+        }
         let report = self
             .files
-            .drain_deletions(&self.pool)
-            .await
-            .map_err(|_| "file cleanup failed")?;
+            .drain_deletions_until(&self.pool, shutdown)
+            .await?;
         // surface the drain report. A queue row is only acked
         // after its physical deletion succeeds, so `failed > 0` means some
         // rendition/sidecar files are still on disk; without this the pass
@@ -154,12 +171,17 @@ impl Worker {
                 report.removed, report.failed
             );
         }
+        if shutdown.is_triggered() {
+            return Ok(());
+        }
         // A crash between durable rename and SQL commit leaves an unreferenced file.
         let Some(_guard) = self.files.deletion_guard()? else {
             return Ok(());
         };
         // The writer transaction excludes all chunk and rendition publishers while scanning.
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let Some(mut tx) = begin_immediate_cancellable(&self.pool, shutdown).await? else {
+            return Ok(());
+        };
         let paths:Vec<String>=sqlx::query_scalar("SELECT file_path FROM tts_job_chunks WHERE file_path IS NOT NULL UNION SELECT file_path FROM tts_auto_calls WHERE file_path IS NOT NULL UNION SELECT preview_path FROM tts_quality WHERE preview_path IS NOT NULL UNION SELECT rel_path FROM file_deletions UNION SELECT file_path FROM reference_voices UNION SELECT file_path FROM audio_renditions UNION SELECT file_path FROM tts_demo_clips WHERE file_path IS NOT NULL").fetch_all(&mut *tx).await?;
         let mut live: std::collections::HashSet<_> = paths.into_iter().collect();
         let renditions: Vec<String> = sqlx::query_scalar("SELECT file_path FROM audio_renditions")
@@ -270,7 +292,7 @@ impl Worker {
                 Err(e) => return Err(e.into()),
             };
             let name = entry.file_name();
-            let name = name.to_str().ok_or("invalid audio entry")?;
+            let name = name.to_str().ok_or(WorkerOpError::InvalidAudioEntry)?;
             let child = format!("{rel}/{name}");
             let kind = match entry.file_type() {
                 Ok(kind) => kind,

@@ -29,6 +29,7 @@ mod static_web;
 mod stt;
 #[allow(dead_code)]
 mod tts;
+mod worker_ops;
 async fn run() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
     let path = PathBuf::from(
@@ -36,7 +37,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     );
     match args.first().map(String::as_str) {
         Some("internal-cover-decoder") => library::cover_decoder::child_main()?,
-        Some("migrate") => db::migrate(&path).await?,
+        Some("migrate") => db::migrate(&path).await.map_err(|e| e as Box<dyn Error>)?,
         Some("restore") => {
             let option = |name: &str| -> Result<PathBuf, Box<dyn Error>> {
                 Ok(PathBuf::from(args.windows(2).find(|a| a[0] == name).ok_or("usage: taleshelf restore --archive <tar> --state <empty directory> --media <empty directory>")?[1].clone()))
@@ -50,7 +51,9 @@ async fn run() -> Result<(), Box<dyn Error>> {
             .map_err(|e| e as Box<dyn Error>)?;
         }
         Some("serve") => {
-            let pool = db::open_checked(&path).await?;
+            let pool = db::open_checked(&path)
+                .await
+                .map_err(|e| e as Box<dyn Error>)?;
             tts::voice_meta::backfill(&pool).await?;
             if let Ok(password) = env::var("TALESHELF_BOOTSTRAP_ADMIN_PASSWORD") {
                 if !password.is_empty() {
@@ -73,7 +76,9 @@ async fn run() -> Result<(), Box<dyn Error>> {
             .await?;
         }
         Some("worker") => {
-            let pool = db::open_checked(&path).await?;
+            let pool = db::open_checked(&path)
+                .await
+                .map_err(|e| e as Box<dyn Error>)?;
             let media = files::Files::open(Path::new(
                 &env::var("TALESHELF_MEDIA_ROOT").unwrap_or_else(|_| "/data/media".into()),
             ))?;
@@ -83,11 +88,31 @@ async fn run() -> Result<(), Box<dyn Error>> {
             if !(1..=64).contains(&slots) {
                 return Err("worker slots must be between 1 and 64".into());
             }
-            let worker = tts::worker::Worker::new(pool, std::sync::Arc::new(media));
-            tokio::select! {_=worker.run(slots)=>{},_=shutdown()=>{}}
+            let mut term =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+            let mut int =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+            let (controller, signal) = worker_ops::Shutdown::channel();
+            let signal_task = tokio::spawn(async move {
+                let kind = tokio::select! {
+                    _ = int.recv() => "sigint",
+                    _ = term.recv() => "sigterm",
+                };
+                worker_ops::log_shutdown_signal(kind);
+                controller.trigger();
+            });
+            let worker = tts::worker::Worker::new(pool.clone(), std::sync::Arc::new(media));
+            let clean = worker.run_until(slots, signal).await;
+            signal_task.abort();
+            if clean {
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_secs(2), pool.close()).await;
+            }
         }
         Some("admin") => {
-            let pool = db::open_checked(&path).await?;
+            let pool = db::open_checked(&path)
+                .await
+                .map_err(|e| e as Box<dyn Error>)?;
             match args.get(1).map(String::as_str) {
    Some("create-user")=>auth::bootstrap(&pool,args.get(2).map(String::as_str).unwrap_or("admin")).await?,
    Some("reset-password")=>auth::reset_local_admin_password(&pool,&auth::stdin_password()?).await?,
@@ -111,11 +136,18 @@ async fn shutdown() {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    if env::args().nth(1).as_deref() == Some("internal-cover-decoder") {
+    let command = env::args().nth(1);
+    if command.as_deref() == Some("internal-cover-decoder") {
         return library::cover_decoder::child_main().map_err(Into::into);
     }
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .build()?
-        .block_on(run())
+        .build()?;
+    let result = runtime.block_on(run());
+    if command.as_deref() == Some("worker") {
+        // Fallback only for uninterruptible blocking syscalls; normal shutdown
+        // has already joined every worker task before run() returns.
+        runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+    }
+    result
 }

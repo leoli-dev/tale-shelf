@@ -11,7 +11,12 @@ use super::{
     speech::{self, SpeechTimestamper},
     subtitle,
 };
-use crate::files::Files;
+use crate::{
+    files::Files,
+    worker_ops::{
+        begin_immediate_cancellable, is_shutdown_error, log_error, Shutdown, ShutdownInterrupted,
+    },
+};
 pub(super) use routes::routes;
 use sqlx::{Row, SqlitePool};
 use std::{sync::Arc, time::Duration};
@@ -363,11 +368,20 @@ impl Worker {
         Ok(claim)
     }
     pub(crate) async fn claim_configured(&self) -> Result<Option<(Claim, crate::stt::Config)>> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        self.claim_configured_until(&Shutdown::never()).await
+    }
+    pub(crate) async fn claim_configured_until(
+        &self,
+        shutdown: &Shutdown,
+    ) -> Result<Option<(Claim, crate::stt::Config)>> {
+        let Some(mut tx) = begin_immediate_cancellable(&self.pool, shutdown).await? else {
+            return Ok(None);
+        };
         let config = crate::stt::Config::routed(&mut tx, "alignment").await?;
         if !config.view.enabled
             || config.view.endpoint_url.is_empty()
             || config.view.health_status == "auth_failed"
+            || shutdown.is_triggered()
         {
             tx.commit().await?;
             return Ok(None);
@@ -382,6 +396,12 @@ impl Worker {
         self.recover_batch(0).await.map(|_| ())
     }
     pub(crate) async fn recover_batch(&self, after: i64) -> Result<i64> {
+        self.recover_batch_until(after, &Shutdown::never()).await
+    }
+    pub(crate) async fn recover_batch_until(&self, after: i64, shutdown: &Shutdown) -> Result<i64> {
+        if shutdown.is_triggered() {
+            return Ok(after);
+        }
         let now = crate::auth::now_ms();
         // Keyset batches are selected without the shared media/writer guards.
         let rows=sqlx::query("SELECT a.rowid AS cursor,a.id,a.file_path,j.generation,j.completed_generation FROM audio_renditions a JOIN rendition_alignments j ON j.rendition_id=a.id WHERE a.rowid>? AND (j.status='queued' OR (j.status='running' AND j.lease_expires_at_ms<=?)) ORDER BY a.rowid LIMIT 32").bind(after).bind(now).fetch_all(&self.pool).await?;
@@ -390,8 +410,12 @@ impl Worker {
         } else {
             0
         };
-        let _guard = self.guard().await?;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let Some(_guard) = self.guard_until(shutdown).await? else {
+            return Ok(after);
+        };
+        let Some(mut tx) = begin_immediate_cancellable(&self.pool, shutdown).await? else {
+            return Ok(after);
+        };
         let mut completed = Vec::new();
         for row in rows {
             let eligible:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM rendition_alignments WHERE rendition_id=? AND generation=? AND (status='queued' OR (status='running' AND lease_expires_at_ms<=?)))").bind(row.get::<&str,_>("id")).bind(row.get::<i64,_>("generation")).bind(now).fetch_one(&mut *tx).await?;
@@ -466,14 +490,32 @@ impl Worker {
         Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM rendition_alignments WHERE rendition_id=? AND status='running' AND generation=? AND lease_owner=? AND lease_expires_at_ms>?)").bind(&claim.id).bind(claim.generation).bind(&claim.owner).bind(crate::auth::now_ms()).fetch_one(c).await?)
     }
     async fn guard(&self) -> Result<std::fs::File> {
+        self.guard_until(&Shutdown::never())
+            .await?
+            .ok_or_else(|| ShutdownInterrupted.into())
+    }
+    async fn guard_until(&self, shutdown: &Shutdown) -> Result<Option<std::fs::File>> {
         loop {
-            if let Some(guard) = self.files.deletion_guard()? {
-                return Ok(guard);
+            if shutdown.is_triggered() {
+                return Ok(None);
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            if let Some(guard) = self.files.deletion_guard()? {
+                return Ok(Some(guard));
+            }
+            if shutdown.sleep(Duration::from_millis(100)).await {
+                return Ok(None);
+            }
         }
     }
     pub async fn execute(&self, claim: &Claim, engine: &dyn SpeechTimestamper) -> Result<()> {
+        self.execute_until(claim, engine, &Shutdown::never()).await
+    }
+    pub(crate) async fn execute_until(
+        &self,
+        claim: &Claim,
+        engine: &dyn SpeechTimestamper,
+        shutdown: &Shutdown,
+    ) -> Result<()> {
         let observed_at = crate::auth::now_ms();
         let timer = std::time::Instant::now();
         struct CancelOnDrop(Arc<std::sync::atomic::AtomicBool>);
@@ -486,7 +528,11 @@ impl Worker {
         let _cancel_guard = CancelOnDrop(cancel.clone());
         let heartbeat = async {
             loop {
-                tokio::time::sleep(Duration::from_secs(15)).await;
+                if shutdown.sleep(Duration::from_secs(15)).await {
+                    // Stop extending the 60s lease once shutdown starts while
+                    // allowing in-flight work to finish within the grace window.
+                    std::future::pending::<()>().await;
+                }
                 let now = crate::auth::now_ms();
                 let n=sqlx::query("UPDATE rendition_alignments SET lease_expires_at_ms=? WHERE rendition_id=? AND status='running' AND generation=? AND lease_owner=? AND lease_expires_at_ms>?").bind(now+60_000).bind(&claim.id).bind(claim.generation).bind(&claim.owner).bind(now).execute(&self.pool).await?;
                 if n.rows_affected() == 0 {
@@ -855,31 +901,53 @@ impl Worker {
         Ok(())
     }
     pub async fn run(self) {
+        self.run_until(Shutdown::never()).await;
+    }
+    pub(crate) async fn run_until(self, shutdown: Shutdown) {
         let mut cursor = 0;
         let mut maintenance = tokio::time::Instant::now();
         loop {
+            if shutdown.is_triggered() {
+                break;
+            }
             if tokio::time::Instant::now() >= maintenance {
-                match self.recover_batch(cursor).await {
+                match self.recover_batch_until(cursor, &shutdown).await {
                     Ok(next) => cursor = next,
-                    Err(_) => eprintln!("alignment recovery deferred"),
+                    Err(err) if is_shutdown_error(err.as_ref()) => break,
+                    Err(err) => log_error("alignment_recover", None, err.as_ref()),
+                }
+                if shutdown.is_triggered() {
+                    break;
                 }
                 maintenance = tokio::time::Instant::now() + Duration::from_secs(30);
             }
-            match self.claim_configured().await {
+            match self.claim_configured_until(&shutdown).await {
                 Ok(Some((claim, config))) => {
+                    if shutdown.is_triggered() {
+                        break;
+                    }
                     let engine = crate::stt::OpenAiCompatibleTimestamper::leased(
                         config,
                         self.pool.clone(),
                         claim.clone(),
                     );
-                    if self.execute(&claim, &engine).await.is_err() {
-                        eprintln!("alignment interrupted; lease recovery pending");
+                    if let Err(err) = self.execute_until(&claim, &engine, &shutdown).await {
+                        if !is_shutdown_error(err.as_ref()) {
+                            log_error("alignment_execute", Some(&claim.id), err.as_ref());
+                        }
                     }
                 }
-                Ok(None) => tokio::time::sleep(Duration::from_secs(2)).await,
-                Err(_) => {
-                    eprintln!("alignment claim failed");
-                    tokio::time::sleep(Duration::from_secs(2)).await;
+                Ok(None) => {
+                    if shutdown.sleep(Duration::from_secs(2)).await {
+                        break;
+                    }
+                }
+                Err(err) if is_shutdown_error(err.as_ref()) => break,
+                Err(err) => {
+                    log_error("alignment_claim", None, err.as_ref());
+                    if shutdown.sleep(Duration::from_secs(2)).await {
+                        break;
+                    }
                 }
             }
         }

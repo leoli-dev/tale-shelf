@@ -142,14 +142,14 @@ async fn delete(
         .await
         .map_err(internal)?;
     sqlx::query("DELETE FROM backups WHERE id=?")
-        .bind(id)
+        .bind(&id)
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     if let Some(name) = name {
-        if remove_files(&root(), &name).is_err() {
-            eprintln!("backup deletion cleanup deferred");
+        if let Err(e) = remove_files(&root(), &name) {
+            crate::worker_ops::log_error("backup_archive_cleanup", Some(&id), e.as_ref());
         }
     }
     Ok(StatusCode::NO_CONTENT)

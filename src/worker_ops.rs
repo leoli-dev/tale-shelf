@@ -1,0 +1,1057 @@
+//! 后台进程停机协调与脱敏结构化日志。
+//! 所有错误日志只输出白名单类别、规范 UUID、SQLite 数字码和 I/O kind/errno，
+//! 不输出原始 Display/Debug、路径、凭据、响应正文、用户内容或 panic 载荷。
+use std::{error::Error as StdError, fmt, io, sync::LazyLock, time::Duration};
+use tokio::sync::watch;
+
+/// 停机控制器。触发或释放时广播停机信号。
+pub(crate) struct ShutdownController {
+    tx: watch::Sender<bool>,
+}
+
+impl ShutdownController {
+    pub(crate) fn trigger(&self) {
+        self.tx.send_replace(true);
+    }
+}
+
+impl Drop for ShutdownController {
+    fn drop(&mut self) {
+        self.tx.send_replace(true);
+    }
+}
+
+/// 可在异步任务与阻塞线程间共享的停机信号。
+#[derive(Clone)]
+pub(crate) struct Shutdown {
+    rx: watch::Receiver<bool>,
+}
+
+static NEVER_SHUTDOWN: LazyLock<(watch::Sender<bool>, watch::Receiver<bool>)> =
+    LazyLock::new(|| watch::channel(false));
+
+impl Shutdown {
+    pub(crate) fn channel() -> (ShutdownController, Self) {
+        let (tx, rx) = watch::channel(false);
+        (ShutdownController { tx }, Self { rx })
+    }
+
+    pub(crate) fn never() -> Self {
+        Self {
+            rx: NEVER_SHUTDOWN.1.clone(),
+        }
+    }
+
+    pub(crate) fn is_triggered(&self) -> bool {
+        *self.rx.borrow()
+    }
+
+    pub(crate) async fn cancelled(&self) {
+        let mut rx = self.rx.clone();
+        if *rx.borrow_and_update() {
+            return;
+        }
+        while rx.changed().await.is_ok() {
+            if *rx.borrow() {
+                return;
+            }
+        }
+    }
+
+    /// 休眠指定时长；若期间收到停机信号则提前唤醒并返回 `true`。
+    pub(crate) async fn sleep(&self, duration: Duration) -> bool {
+        if self.is_triggered() {
+            return true;
+        }
+        tokio::select! {
+            biased;
+            _ = self.cancelled() => true,
+            _ = tokio::time::sleep(duration) => false,
+        }
+    }
+}
+
+/// 停机前可中断的写事务开启。仅在尚未执行任何写操作前调用。
+pub(crate) async fn begin_immediate_cancellable(
+    pool: &sqlx::SqlitePool,
+    shutdown: &Shutdown,
+) -> std::result::Result<Option<sqlx::Transaction<'static, sqlx::Sqlite>>, sqlx::Error> {
+    if shutdown.is_triggered() {
+        return Ok(None);
+    }
+    tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => Ok(None),
+        res = pool.begin_with("BEGIN IMMEDIATE") => {
+            let tx = res?;
+            if shutdown.is_triggered() {
+                let _ = tx.rollback().await;
+                return Ok(None);
+            }
+            Ok(Some(tx))
+        }
+    }
+}
+
+/// 正常停机导致的操作中断标记，用于区分真实故障与有序退出。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ShutdownInterrupted;
+
+impl fmt::Display for ShutdownInterrupted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("operation interrupted by shutdown")
+    }
+}
+
+impl StdError for ShutdownInterrupted {}
+
+/// 供维护、备份与清理路径使用的结构化内部错误，避免过早字符串化丢失类别。
+#[derive(Debug)]
+pub(crate) enum WorkerOpError {
+    BatchControl {
+        code: &'static str,
+    },
+    KeyringUnavailable,
+    InvalidAudioEntry,
+    SnapshotMissing {
+        user_message: String,
+        detail: &'static str,
+        io_kind: Option<io::ErrorKind>,
+        errno: Option<i32>,
+    },
+    ManifestTooLarge,
+    InvalidBackupName,
+    InvalidScratchId,
+    InvalidSnapshotPath,
+    ExpectedRegularFile,
+}
+
+impl WorkerOpError {
+    pub(crate) fn snapshot_missing(
+        user_message: String,
+        detail: &'static str,
+        cause: &(dyn StdError + 'static),
+    ) -> Self {
+        let (io_kind, errno) = extract_io_info(cause);
+        Self::SnapshotMissing {
+            user_message,
+            detail,
+            io_kind,
+            errno,
+        }
+    }
+}
+
+impl fmt::Display for WorkerOpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BatchControl { code } => write!(f, "batch control recovery failed: {code}"),
+            Self::KeyringUnavailable => f.write_str("keyring unavailable"),
+            Self::InvalidAudioEntry => f.write_str("invalid audio entry"),
+            Self::SnapshotMissing { user_message, .. } => f.write_str(user_message),
+            Self::ManifestTooLarge => f.write_str("backup manifest exceeds 16 MiB"),
+            Self::InvalidBackupName => f.write_str("invalid backup filename"),
+            Self::InvalidScratchId => f.write_str("invalid backup scratch identity"),
+            Self::InvalidSnapshotPath => f.write_str("invalid snapshot path"),
+            Self::ExpectedRegularFile => f.write_str("expected a regular file"),
+        }
+    }
+}
+
+impl StdError for WorkerOpError {}
+
+pub(crate) fn is_shutdown_error(err: &(dyn StdError + 'static)) -> bool {
+    let mut current: Option<&(dyn StdError + 'static)> = Some(err);
+    while let Some(e) = current {
+        if e.downcast_ref::<ShutdownInterrupted>().is_some() {
+            return true;
+        }
+        if let Some(io_err) = e.downcast_ref::<io::Error>() {
+            if let Some(inner) = io_err.get_ref() {
+                if is_shutdown_error(inner) {
+                    return true;
+                }
+            }
+        }
+        current = e.source();
+    }
+    false
+}
+
+/// 区分暂时的 SQLite 锁争用（SQLITE_BUSY / SQLITE_LOCKED / 连接池忙）与真实初始化故障。
+pub(crate) fn is_transient_sqlite_lock(err: &(dyn StdError + 'static)) -> bool {
+    let mut current: Option<&(dyn StdError + 'static)> = Some(err);
+    while let Some(e) = current {
+        if let Some(sqlx_err) = e.downcast_ref::<sqlx::Error>() {
+            match sqlx_err {
+                sqlx::Error::Database(db) => {
+                    if db
+                        .code()
+                        .and_then(|c| c.parse::<i32>().ok())
+                        .is_some_and(|code| matches!(code & 0xff, 5 | 6))
+                    {
+                        return true;
+                    }
+                }
+                sqlx::Error::PoolTimedOut => return true,
+                _ => {}
+            }
+        }
+        current = e.source();
+    }
+    false
+}
+
+/// 仅接受标准小写连字符 UUID，拒绝任何非规范标识符。
+pub(crate) fn canonical_uuid(raw: &str) -> Option<&str> {
+    uuid::Uuid::parse_str(raw)
+        .ok()
+        .filter(|parsed| parsed.to_string() == raw)
+        .map(|_| raw)
+}
+
+/// 全部字段均为编译期静态字符串或整数，结构上杜绝输出任意运行时错误文本。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ErrorSummary {
+    pub kind: &'static str,
+    pub detail: Option<&'static str>,
+    pub sqlite_code: Option<i32>,
+    pub io_kind: Option<&'static str>,
+    pub errno: Option<i32>,
+}
+
+impl ErrorSummary {
+    const fn simple(kind: &'static str, detail: Option<&'static str>) -> Self {
+        Self {
+            kind,
+            detail,
+            sqlite_code: None,
+            io_kind: None,
+            errno: None,
+        }
+    }
+}
+
+fn io_kind_name(kind: io::ErrorKind) -> &'static str {
+    match kind {
+        io::ErrorKind::NotFound => "not_found",
+        io::ErrorKind::PermissionDenied => "permission_denied",
+        io::ErrorKind::ConnectionRefused => "connection_refused",
+        io::ErrorKind::ConnectionReset => "connection_reset",
+        io::ErrorKind::ConnectionAborted => "connection_aborted",
+        io::ErrorKind::NotConnected => "not_connected",
+        io::ErrorKind::AddrInUse => "addr_in_use",
+        io::ErrorKind::AddrNotAvailable => "addr_not_available",
+        io::ErrorKind::BrokenPipe => "broken_pipe",
+        io::ErrorKind::AlreadyExists => "already_exists",
+        io::ErrorKind::WouldBlock => "would_block",
+        io::ErrorKind::NotADirectory => "not_a_directory",
+        io::ErrorKind::IsADirectory => "is_a_directory",
+        io::ErrorKind::DirectoryNotEmpty => "directory_not_empty",
+        io::ErrorKind::ReadOnlyFilesystem => "read_only_filesystem",
+        io::ErrorKind::InvalidInput => "invalid_input",
+        io::ErrorKind::InvalidData => "invalid_data",
+        io::ErrorKind::TimedOut => "timed_out",
+        io::ErrorKind::WriteZero => "write_zero",
+        io::ErrorKind::StorageFull => "storage_full",
+        io::ErrorKind::ResourceBusy => "resource_busy",
+        io::ErrorKind::Deadlock => "deadlock",
+        io::ErrorKind::CrossesDevices => "crosses_devices",
+        io::ErrorKind::TooManyLinks => "too_many_links",
+        io::ErrorKind::InvalidFilename => "invalid_filename",
+        io::ErrorKind::FileTooLarge => "file_too_large",
+        io::ErrorKind::Interrupted => "interrupted",
+        io::ErrorKind::Unsupported => "unsupported",
+        io::ErrorKind::UnexpectedEof => "unexpected_eof",
+        io::ErrorKind::OutOfMemory => "out_of_memory",
+        _ => "other",
+    }
+}
+
+fn extract_io_info(err: &(dyn StdError + 'static)) -> (Option<io::ErrorKind>, Option<i32>) {
+    let mut current: Option<&(dyn StdError + 'static)> = Some(err);
+    while let Some(e) = current {
+        if let Some(io_err) = e.downcast_ref::<io::Error>() {
+            return (Some(io_err.kind()), io_err.raw_os_error());
+        }
+        if let Some(sqlx::Error::Io(io_err)) = e.downcast_ref::<sqlx::Error>() {
+            return (Some(io_err.kind()), io_err.raw_os_error());
+        }
+        current = e.source();
+    }
+    (None, None)
+}
+
+pub(crate) fn classify_error(err: &(dyn StdError + 'static)) -> ErrorSummary {
+    if is_shutdown_error(err) {
+        return ErrorSummary::simple("shutdown", None);
+    }
+    let mut current: Option<&(dyn StdError + 'static)> = Some(err);
+    while let Some(e) = current {
+        if let Some(op_err) = e.downcast_ref::<WorkerOpError>() {
+            return match op_err {
+                WorkerOpError::BatchControl { code } => {
+                    ErrorSummary::simple("batch_control", Some(code))
+                }
+                WorkerOpError::KeyringUnavailable => {
+                    ErrorSummary::simple("keyring_unavailable", None)
+                }
+                WorkerOpError::InvalidAudioEntry => {
+                    ErrorSummary::simple("invalid_audio_entry", None)
+                }
+                WorkerOpError::SnapshotMissing {
+                    detail,
+                    io_kind,
+                    errno,
+                    ..
+                } => ErrorSummary {
+                    kind: "snapshot_missing",
+                    detail: Some(detail),
+                    sqlite_code: None,
+                    io_kind: io_kind.map(io_kind_name),
+                    errno: *errno,
+                },
+                WorkerOpError::ManifestTooLarge => ErrorSummary::simple("manifest_too_large", None),
+                WorkerOpError::InvalidBackupName => {
+                    ErrorSummary::simple("invalid_backup_name", None)
+                }
+                WorkerOpError::InvalidScratchId => ErrorSummary::simple("invalid_scratch_id", None),
+                WorkerOpError::InvalidSnapshotPath => {
+                    ErrorSummary::simple("invalid_snapshot_path", None)
+                }
+                WorkerOpError::ExpectedRegularFile => {
+                    ErrorSummary::simple("expected_regular_file", None)
+                }
+            };
+        }
+        if let Some(sqlx_err) = e.downcast_ref::<sqlx::Error>() {
+            return classify_sqlx(sqlx_err);
+        }
+        if let Some(io_err) = e.downcast_ref::<io::Error>() {
+            if let Some(inner) = io_err.get_ref() {
+                if inner.downcast_ref::<WorkerOpError>().is_some() {
+                    return classify_error(inner);
+                }
+            }
+            return ErrorSummary {
+                kind: "io",
+                detail: None,
+                sqlite_code: None,
+                io_kind: Some(io_kind_name(io_err.kind())),
+                errno: io_err.raw_os_error(),
+            };
+        }
+        if let Some(join_err) = e.downcast_ref::<tokio::task::JoinError>() {
+            let detail = if join_err.is_panic() {
+                Some("panic")
+            } else if join_err.is_cancelled() {
+                Some("cancelled")
+            } else {
+                None
+            };
+            return ErrorSummary::simple("task_join", detail);
+        }
+        if e.downcast_ref::<tokio::time::error::Elapsed>().is_some() {
+            return ErrorSummary::simple("timeout", None);
+        }
+        if let Some(req_err) = e.downcast_ref::<reqwest::Error>() {
+            let detail = if req_err.is_timeout() {
+                Some("timeout")
+            } else if req_err.is_connect() {
+                Some("connect")
+            } else if req_err.is_status() {
+                Some("status")
+            } else if req_err.is_body() || req_err.is_decode() {
+                Some("response")
+            } else if req_err.is_request() {
+                Some("request")
+            } else {
+                None
+            };
+            return ErrorSummary::simple("http", detail);
+        }
+        if e.downcast_ref::<serde_json::Error>().is_some() {
+            return ErrorSummary::simple("json", None);
+        }
+        if e.downcast_ref::<uuid::Error>().is_some() {
+            return ErrorSummary::simple("invalid_uuid", None);
+        }
+        if let Some(factory_err) = e.downcast_ref::<crate::tts::factory::Error>() {
+            let detail = match factory_err {
+                crate::tts::factory::Error::Connect => "connect",
+                crate::tts::factory::Error::Timeout => "timeout",
+                crate::tts::factory::Error::Transport => "transport",
+                crate::tts::factory::Error::Http { .. } => "http",
+                crate::tts::factory::Error::Protocol => "protocol",
+                crate::tts::factory::Error::Integrity => "integrity",
+                crate::tts::factory::Error::TooLarge => "too_large",
+                crate::tts::factory::Error::Storage => "storage",
+                crate::tts::factory::Error::InsufficientSpace => "storage_full",
+                crate::tts::factory::Error::Configuration => "config",
+                crate::tts::factory::Error::InvalidInput => "invalid_input",
+            };
+            return ErrorSummary::simple("factory", Some(detail));
+        }
+        if e.downcast_ref::<crate::audio::alignment::AudioIncomplete>()
+            .is_some()
+        {
+            return ErrorSummary::simple("alignment_incomplete", None);
+        }
+        current = e.source();
+    }
+    ErrorSummary::simple("internal", None)
+}
+
+fn classify_sqlx(err: &sqlx::Error) -> ErrorSummary {
+    match err {
+        sqlx::Error::Database(db) => {
+            let sqlite_code = db.code().and_then(|c| c.parse::<i32>().ok());
+            let detail = match sqlite_code.map(|c| c & 0xff) {
+                Some(5) => Some("busy"),
+                Some(6) => Some("locked"),
+                Some(13) => Some("storage_full"),
+                Some(11) => Some("corrupt"),
+                Some(10) => Some("ioerr"),
+                Some(14) => Some("cantopen"),
+                Some(8) => Some("readonly"),
+                _ => match db.kind() {
+                    sqlx::error::ErrorKind::UniqueViolation => Some("unique_violation"),
+                    sqlx::error::ErrorKind::ForeignKeyViolation => Some("foreign_key_violation"),
+                    sqlx::error::ErrorKind::NotNullViolation => Some("not_null_violation"),
+                    sqlx::error::ErrorKind::CheckViolation => Some("check_violation"),
+                    _ => None,
+                },
+            };
+            ErrorSummary {
+                kind: "sqlite",
+                detail,
+                sqlite_code,
+                io_kind: None,
+                errno: None,
+            }
+        }
+        sqlx::Error::Io(io_err) => ErrorSummary {
+            kind: "sqlite_io",
+            detail: None,
+            sqlite_code: None,
+            io_kind: Some(io_kind_name(io_err.kind())),
+            errno: io_err.raw_os_error(),
+        },
+        sqlx::Error::PoolTimedOut => ErrorSummary::simple("sqlite_pool", Some("pool_timed_out")),
+        sqlx::Error::PoolClosed => ErrorSummary::simple("sqlite_pool", Some("pool_closed")),
+        sqlx::Error::WorkerCrashed => ErrorSummary::simple("sqlite_worker", Some("worker_crashed")),
+        sqlx::Error::RowNotFound => ErrorSummary::simple("sqlite", Some("row_not_found")),
+        sqlx::Error::Decode(_)
+        | sqlx::Error::ColumnDecode { .. }
+        | sqlx::Error::ColumnNotFound(_)
+        | sqlx::Error::ColumnIndexOutOfBounds { .. } => ErrorSummary::simple("sqlite_decode", None),
+        sqlx::Error::Protocol(_) => ErrorSummary::simple("sqlite_protocol", None),
+        sqlx::Error::Configuration(_) => ErrorSummary::simple("sqlite_config", None),
+        sqlx::Error::Migrate(_) => ErrorSummary::simple("sqlite_migrate", None),
+        _ => ErrorSummary::simple("sqlite_other", None),
+    }
+}
+
+pub(crate) fn format_error_line(
+    op: &'static str,
+    id: Option<&str>,
+    err: &(dyn StdError + 'static),
+) -> String {
+    let summary = classify_error(err);
+    let mut line = format!("worker_error op={op}");
+    if let Some(valid_id) = id.and_then(canonical_uuid) {
+        line.push_str(" id=");
+        line.push_str(valid_id);
+    }
+    line.push_str(" err_kind=");
+    line.push_str(summary.kind);
+    if let Some(detail) = summary.detail {
+        line.push_str(" detail=");
+        line.push_str(detail);
+    }
+    if let Some(code) = summary.sqlite_code {
+        use std::fmt::Write;
+        let _ = write!(line, " sqlite_code={code}");
+    }
+    if let Some(io_kind) = summary.io_kind {
+        line.push_str(" io_kind=");
+        line.push_str(io_kind);
+    }
+    if let Some(errno) = summary.errno {
+        use std::fmt::Write;
+        let _ = write!(line, " errno={errno}");
+    }
+    line
+}
+
+pub(crate) fn format_task_exit_line(
+    task: &'static str,
+    slot: Option<usize>,
+    reason: &'static str,
+) -> String {
+    use std::fmt::Write;
+    let mut line = format!("worker_event op=worker_task_exit task={task}");
+    if let Some(index) = slot {
+        let _ = write!(line, " slot={index}");
+    }
+    line.push_str(" reason=");
+    line.push_str(reason);
+    line
+}
+
+pub(crate) fn format_event_line(
+    op: &'static str,
+    id: Option<&str>,
+    reason: &'static str,
+) -> String {
+    let mut line = format!("worker_event op={op}");
+    if let Some(valid_id) = id.and_then(canonical_uuid) {
+        line.push_str(" id=");
+        line.push_str(valid_id);
+    }
+    line.push_str(" reason=");
+    line.push_str(reason);
+    line
+}
+
+pub(crate) fn log_error(op: &'static str, id: Option<&str>, err: &(dyn StdError + 'static)) {
+    emit(&format_error_line(op, id, err));
+}
+
+pub(crate) fn log_task_exit(task: &'static str, slot: Option<usize>, reason: &'static str) {
+    emit(&format_task_exit_line(task, slot, reason));
+}
+
+pub(crate) fn log_event(op: &'static str, id: Option<&str>, reason: &'static str) {
+    emit(&format_event_line(op, id, reason));
+}
+
+pub(crate) fn log_shutdown_signal(signal: &'static str) {
+    emit(&format!("worker_event op=worker_shutdown signal={signal}"));
+}
+
+pub(crate) fn log_shutdown_count(op: &'static str, remaining: usize) {
+    emit(&format!("worker_event op={op} remaining={remaining}"));
+}
+
+fn emit(line: &str) {
+    eprintln!("{line}");
+    #[cfg(test)]
+    test_capture::record(line);
+}
+
+#[cfg(test)]
+pub(crate) mod test_capture {
+    use std::sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, LazyLock, Mutex,
+    };
+
+    type LogSink = (u64, Arc<Mutex<Vec<String>>>);
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    static LISTENERS: LazyLock<Mutex<Vec<LogSink>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+    pub(crate) fn record(line: &str) {
+        if let Ok(guard) = LISTENERS.lock() {
+            for (_, sink) in guard.iter() {
+                if let Ok(mut buf) = sink.lock() {
+                    buf.push(line.to_owned());
+                }
+            }
+        }
+    }
+
+    pub(crate) struct LogCapture {
+        id: u64,
+        lines: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl LogCapture {
+        pub(crate) fn start() -> Self {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let lines = Arc::new(Mutex::new(Vec::new()));
+            LISTENERS.lock().unwrap().push((id, Arc::clone(&lines)));
+            Self { id, lines }
+        }
+
+        pub(crate) fn snapshot(&self) -> Vec<String> {
+            self.lines.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for LogCapture {
+        fn drop(&mut self) {
+            if let Ok(mut guard) = LISTENERS.lock() {
+                guard.retain(|(id, _)| *id != self.id);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::Row;
+    use std::sync::Arc;
+
+    #[test]
+    fn io_wrapped_and_non_canonical_id_logs_never_leak_sentinels() {
+        let valid_id = uuid::Uuid::new_v4().to_string();
+        let io_sentinel = "SENTINEL_IO_SECRET_PATH=/srv/private/token.key";
+        let io_err = io::Error::new(io::ErrorKind::PermissionDenied, io_sentinel);
+        let line = format_error_line("backup_scratch_cleanup", Some(&valid_id), &io_err);
+        assert!(line.contains("op=backup_scratch_cleanup"), "{line}");
+        assert!(line.contains(&format!("id={valid_id}")), "{line}");
+        assert!(line.contains("err_kind=io"), "{line}");
+        assert!(line.contains("io_kind=permission_denied"), "{line}");
+        assert!(!line.contains("SENTINEL_IO_SECRET_PATH"), "{line}");
+        assert!(!line.contains("token.key"), "{line}");
+
+        let enospc = io::Error::from_raw_os_error(libc::ENOSPC);
+        let line = format_error_line("tts_execute", Some("NON-CANONICAL-SECRET-ID"), &enospc);
+        assert!(line.contains("op=tts_execute"), "{line}");
+        assert!(
+            !line.contains("id="),
+            "non-canonical id must be omitted: {line}"
+        );
+        assert!(!line.contains("NON-CANONICAL"), "{line}");
+        assert!(line.contains("err_kind=io"), "{line}");
+        assert!(line.contains(&format!("errno={}", libc::ENOSPC)), "{line}");
+
+        let upper_uuid = valid_id.to_uppercase();
+        assert_eq!(canonical_uuid(&upper_uuid), None);
+        assert_eq!(canonical_uuid(&valid_id), Some(valid_id.as_str()));
+
+        let missing_sentinel = "SENTINEL_MEDIA_PATH/secret.mp3";
+        let missing = WorkerOpError::snapshot_missing(
+            format!("snapshot file missing or unsafe: {missing_sentinel}"),
+            "file_unavailable",
+            &io::Error::from_raw_os_error(libc::ENOENT),
+        );
+        // User-facing Display preserves missing media path; stderr log strips it.
+        assert!(missing.to_string().contains(missing_sentinel));
+        let log_line = format_error_line("backup_build", Some(&valid_id), &missing);
+        assert!(log_line.contains("err_kind=snapshot_missing"), "{log_line}");
+        assert!(log_line.contains("detail=file_unavailable"), "{log_line}");
+        assert!(log_line.contains("io_kind=not_found"), "{log_line}");
+        assert!(
+            log_line.contains(&format!("errno={}", libc::ENOENT)),
+            "{log_line}"
+        );
+        assert!(!log_line.contains(missing_sentinel), "{log_line}");
+
+        let factory_err = crate::tts::factory::Error::InsufficientSpace;
+        let line = format_error_line("factory_cleanup", None, &factory_err);
+        assert!(line.contains("err_kind=factory"), "{line}");
+        assert!(line.contains("detail=storage_full"), "{line}");
+
+        let raw_sentinel_err: Box<dyn StdError + Send + Sync> =
+            "https://secret.internal/api?token=SENTINEL_KEY".into();
+        let line = format_error_line("tts_health", None, raw_sentinel_err.as_ref());
+        assert!(line.contains("err_kind=internal"), "{line}");
+        assert!(!line.contains("secret.internal"), "{line}");
+        assert!(!line.contains("SENTINEL_KEY"), "{line}");
+    }
+
+    #[tokio::test]
+    async fn sqlite_busy_and_extended_code_1811_are_classified_and_sanitized() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("app.sqlite");
+        crate::db::migrate(&db).await.unwrap();
+        let pool = crate::db::open_checked(&db).await.unwrap();
+
+        let short_pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(&db)
+                    .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+                    .busy_timeout(Duration::from_millis(80)),
+            )
+            .await
+            .unwrap();
+        let lock_tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let busy_err = short_pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .expect_err("expected SQLITE_BUSY");
+        assert!(is_transient_sqlite_lock(&busy_err));
+        let busy_line = format_error_line("tts_claim", None, &busy_err);
+        assert!(busy_line.contains("err_kind=sqlite"), "{busy_line}");
+        assert!(busy_line.contains("detail=busy"), "{busy_line}");
+        assert!(busy_line.contains("sqlite_code=5"), "{busy_line}");
+        lock_tx.rollback().await.unwrap();
+        short_pool.close().await;
+
+        let sentinel = format!("SENTINEL_TRIGGER_USER_TEXT_{}", uuid::Uuid::new_v4());
+        sqlx::query(&format!(
+            "CREATE TRIGGER reject_setting BEFORE INSERT ON system_settings \
+             WHEN NEW.key='sentinel_test' \
+             BEGIN SELECT RAISE(ABORT, '{sentinel}'); END"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let trigger_err =
+            sqlx::query("INSERT INTO system_settings(key,value_json) VALUES('sentinel_test','1')")
+                .execute(&pool)
+                .await
+                .expect_err("expected SQLITE_CONSTRAINT_TRIGGER");
+        assert!(!is_transient_sqlite_lock(&trigger_err));
+        let id = uuid::Uuid::new_v4().to_string();
+        let line = format_error_line("tts_recover", Some(&id), &trigger_err);
+        assert!(line.contains("err_kind=sqlite"), "{line}");
+        assert!(line.contains("sqlite_code=1811"), "{line}");
+        assert!(line.contains(&format!("id={id}")), "{line}");
+        assert!(!line.contains(&sentinel), "sentinel leaked: {line}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn worker_shutdown_stops_new_claims_reaps_tasks_and_sanitizes_panic_join_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("app.sqlite");
+        crate::db::migrate(&db).await.unwrap();
+        let pool = crate::db::open_checked(&db).await.unwrap();
+        let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
+
+        let mut worker = crate::tts::worker::Worker::new(pool.clone(), media.clone());
+        worker.backup_root = Some(dir.path().join("backups"));
+        worker.heartbeat_path = Some(dir.path().join("heartbeat"));
+        worker.shutdown_grace = Duration::from_secs(2);
+
+        let panic_sentinel = format!("SENTINEL_PANIC_PAYLOAD_{}", uuid::Uuid::new_v4());
+        let panic_msg = panic_sentinel.clone();
+        let capture = test_capture::LogCapture::start();
+        let (controller, shutdown) = Shutdown::channel();
+
+        let handle = tokio::spawn(worker.run_until_with_test_task(
+            2,
+            shutdown,
+            "injected_panic_task",
+            async move {
+                panic!("{panic_msg}");
+            },
+        ));
+
+        // Wait until the panicking task's JoinError has been observed and logged.
+        let mut saw_panic = false;
+        for _ in 0..50 {
+            if capture
+                .snapshot()
+                .iter()
+                .any(|l| l.contains("task=injected_panic_task") && l.contains("reason=panic"))
+            {
+                saw_panic = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(saw_panic, "expected JoinError panic exit log");
+
+        let started = std::time::Instant::now();
+        controller.trigger();
+        let clean = tokio::time::timeout(Duration::from_secs(3), handle)
+            .await
+            .expect("worker shutdown timed out")
+            .unwrap();
+        assert!(clean, "all worker tasks should drain cleanly");
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        let lines = capture.snapshot();
+        assert!(
+            lines.iter().all(|l| !l.contains(&panic_sentinel)),
+            "panic payload leaked into logs: {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("op=worker_shutdown_complete") && l.contains("remaining=0")),
+            "missing worker_shutdown_complete log: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("op=worker_task_exit")
+                && l.contains("task=backup")
+                && l.contains("reason=shutdown")),
+            "missing backup task shutdown exit log: {lines:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn worker_shutdown_preserves_active_tts_lease_against_early_preemption() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("app.sqlite");
+        crate::db::migrate(&db).await.unwrap();
+        let pool = crate::db::open_checked(&db).await.unwrap();
+        let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
+
+        let user_id = uuid::Uuid::new_v4().to_string();
+        let book_id = uuid::Uuid::new_v4().to_string();
+        let chapter_id = uuid::Uuid::new_v4().to_string();
+        let section_id = uuid::Uuid::new_v4().to_string();
+        let rev_id = uuid::Uuid::new_v4().to_string();
+        let provider_id = uuid::Uuid::new_v4().to_string();
+        let job_id = uuid::Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO users(id,username,username_normalized,display_name,password_hash,role,created_at_ms,updated_at_ms) VALUES(?,'u1','u1','U1','x','admin',1,1)")
+            .bind(&user_id).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO books(id,owner_id,title,created_at_ms,updated_at_ms) VALUES(?,?,'Book',1,1)")
+            .bind(&book_id).bind(&user_id).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO chapters(id,book_id,title,position,created_at_ms,updated_at_ms) VALUES(?,?,'Ch',0,1,1)")
+            .bind(&chapter_id).bind(&book_id).execute(&pool).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO sections(id,chapter_id,title,position,current_revision_id,created_at_ms,updated_at_ms) VALUES(?,?,'Sec',0,?,1,1)")
+            .bind(&section_id).bind(&chapter_id).bind(&rev_id).execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO section_revisions(id,section_id,number,text,char_count,sha256,origin,created_by,created_at_ms) VALUES(?,?,1,'合成测试文本',6,?,'paste',?,1)")
+            .bind(&rev_id).bind(&section_id).bind("a".repeat(64)).bind(&user_id).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        sqlx::query("INSERT INTO tts_providers(id,kind,label,base_url,max_concurrency,chunk_chars,request_timeout_s,created_at_ms,updated_at_ms) VALUES(?,'fake','Fake','internal:',1,100,60,1,1)")
+            .bind(&provider_id).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO tts_models(id,provider_id,model_key,display_name,capabilities_json,option_schema_json,created_at_ms,updated_at_ms) VALUES(?,?,'fake','Fake','{\"max_input_chars\":100,\"count_rule\":\"chars\",\"timestamps\":\"none\",\"languages\":[\"zh\"]}','[]',1,1)")
+            .bind(uuid::Uuid::new_v4().to_string()).bind(&provider_id).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO tts_jobs(id,owner_id,kind,book_id,section_id,section_revision_id,provider_id,model_key,voice_key,options_json,status,queue_rank,created_at_ms,updated_at_ms) VALUES(?,?,'section',?,?,?,?,'fake','fake','{}','queued',0,1,1)")
+            .bind(&job_id).bind(&user_id).bind(&book_id).bind(&section_id).bind(&rev_id).bind(&provider_id).execute(&pool).await.unwrap();
+
+        let gate = Arc::new(crate::tts::worker::TestGate::new());
+        gate.arm();
+        let mut worker = crate::tts::worker::Worker::new(pool.clone(), media.clone());
+        worker.fake_enabled = true;
+        worker.boundary_gate = Some(gate.clone());
+        worker.backup_root = Some(dir.path().join("backups"));
+        worker.heartbeat_path = Some(dir.path().join("heartbeat"));
+        worker.shutdown_grace = Duration::from_millis(120);
+        worker.shutdown_abort_drain = Duration::from_secs(1);
+
+        let (controller, shutdown) = Shutdown::channel();
+        let handle = tokio::spawn(worker.run_until(1, shutdown));
+
+        // Wait until slot claimed the job and entered execution under a 60s lease.
+        tokio::time::timeout(Duration::from_secs(5), gate.entered())
+            .await
+            .expect("worker should claim and pause inside execute");
+
+        // Trigger shutdown while execution stays blocked past grace window.
+        let started = std::time::Instant::now();
+        controller.trigger();
+        let clean = tokio::time::timeout(Duration::from_secs(3), handle)
+            .await
+            .expect("worker should abort stuck execution after bounded grace")
+            .unwrap();
+        assert!(clean);
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        // Old lease must remain intact and cannot be preempted early.
+        let row =
+            sqlx::query("SELECT status,lease_owner,lease_expires_at_ms FROM tts_jobs WHERE id=?")
+                .bind(&job_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(row.get::<&str, _>("status"), "running");
+        assert!(row.get::<Option<String>, _>("lease_owner").is_some());
+        assert!(row.get::<i64, _>("lease_expires_at_ms") > crate::auth::now_ms());
+
+        let worker2 = crate::tts::worker::Worker::new(pool.clone(), media.clone());
+        worker2.recover().await.unwrap();
+        assert_eq!(worker2.claim().await.unwrap(), None);
+
+        // Once the 60s lease expires, the original recovery path restores it to queued.
+        sqlx::query("UPDATE tts_jobs SET lease_expires_at_ms=? WHERE id=?")
+            .bind(crate::auth::now_ms() - 1)
+            .bind(&job_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        worker2.recover().await.unwrap();
+        let status: String = sqlx::query_scalar("SELECT status FROM tts_jobs WHERE id=?")
+            .bind(&job_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(status, "queued");
+        assert_eq!(
+            worker2.claim().await.unwrap().as_deref(),
+            Some(job_id.as_str())
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn alignment_shutdown_lock_wait_and_active_lease_safety() {
+        use crate::audio::speech::{SpeechResult, SpeechTimestamper};
+        use std::{future::Future, pin::Pin};
+
+        struct BlockingStt {
+            entered: Arc<tokio::sync::Notify>,
+            release: Arc<tokio::sync::Notify>,
+        }
+        impl SpeechTimestamper for BlockingStt {
+            fn transcribe<'a>(
+                &'a self,
+                _: std::fs::File,
+                _: &'a str,
+            ) -> Pin<Box<dyn Future<Output = SpeechResult> + Send + 'a>> {
+                Box::pin(async {
+                    self.entered.notify_one();
+                    self.release.notified().await;
+                    Ok(vec![])
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("app.sqlite");
+        crate::db::migrate(&db).await.unwrap();
+        let pool = crate::db::open_checked(&db).await.unwrap();
+        let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
+
+        let user_id = uuid::Uuid::new_v4().to_string();
+        let book_id = uuid::Uuid::new_v4().to_string();
+        let chapter_id = uuid::Uuid::new_v4().to_string();
+        let section_id = uuid::Uuid::new_v4().to_string();
+        let rev_id = uuid::Uuid::new_v4().to_string();
+        let rend_id = uuid::Uuid::new_v4().to_string();
+        let audio_rel = format!("audio/{book_id}/{section_id}/{rend_id}.mp3");
+        media.write_atomic(&audio_rel, b"synthetic-audio").unwrap();
+
+        sqlx::query("INSERT INTO users(id,username,username_normalized,display_name,password_hash,role,created_at_ms,updated_at_ms) VALUES(?,'u1','u1','U1','x','admin',1,1)")
+            .bind(&user_id).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO books(id,owner_id,title,created_at_ms,updated_at_ms) VALUES(?,?,'Book',1,1)")
+            .bind(&book_id).bind(&user_id).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO chapters(id,book_id,title,position,created_at_ms,updated_at_ms) VALUES(?,?,'Ch',0,1,1)")
+            .bind(&chapter_id).bind(&book_id).execute(&pool).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO sections(id,chapter_id,title,position,current_revision_id,created_at_ms,updated_at_ms) VALUES(?,?,'Sec',0,?,1,1)")
+            .bind(&section_id).bind(&chapter_id).bind(&rev_id).execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO section_revisions(id,section_id,number,text,char_count,sha256,origin,created_by,created_at_ms) VALUES(?,?,1,'合成正文',4,?,'paste',?,1)")
+            .bind(&rev_id).bind(&section_id).bind("a".repeat(64)).bind(&user_id).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        sqlx::query("INSERT INTO audio_renditions(id,book_id,section_id,section_revision_id,provider_kind,provider_label,model_key,model_display_name,voice_key,voice_display_name,options_json,file_path,byte_size,duration_ms,chunk_map_json,created_by,created_at_ms) VALUES(?,?,?,?,'fake','Fake','fake','Fake','fake','Fake','{}',?,15,1000,'[{\"start_char\":0,\"end_char\":4,\"start_ms\":0,\"end_ms\":1000}]',?,1)")
+            .bind(&rend_id).bind(&book_id).bind(&section_id).bind(&rev_id).bind(&audio_rel).bind(&user_id).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE rendition_alignments SET status='queued',next_attempt_at_ms=0 WHERE rendition_id=?")
+            .bind(&rend_id).execute(&pool).await.unwrap();
+
+        let align_worker = crate::audio::alignment::Worker {
+            pool: pool.clone(),
+            files: media.clone(),
+            fail_marker_sync: false,
+        };
+
+        // Part A: alignment recovery exits promptly on shutdown while waiting for media lock.
+        let shared_lock = media.snapshot_guard().await.unwrap();
+        let (controller, shutdown) = Shutdown::channel();
+        let aw = align_worker.clone();
+        let rec_task = tokio::spawn(async move { aw.recover_batch_until(0, &shutdown).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let started = std::time::Instant::now();
+        controller.trigger();
+        tokio::time::timeout(Duration::from_secs(2), rec_task)
+            .await
+            .expect("alignment recovery should exit promptly on shutdown during lock wait")
+            .unwrap()
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_millis(500));
+        drop(shared_lock);
+
+        // Part B: cancelling an active alignment after grace preserves its 60s lease
+        // so it cannot be preempted early, and recovers cleanly once expired.
+        let claim = align_worker
+            .claim()
+            .await
+            .unwrap()
+            .expect("should claim alignment");
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let engine = Arc::new(BlockingStt {
+            entered: entered.clone(),
+            release: release.clone(),
+        });
+        let (controller2, shutdown2) = Shutdown::channel();
+        let aw2 = align_worker.clone();
+        let claim_clone = claim.clone();
+        let engine_clone = engine.clone();
+        let exec_task = tokio::spawn(async move {
+            aw2.execute_until(&claim_clone, engine_clone.as_ref(), &shutdown2)
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(3), entered.notified())
+            .await
+            .expect("alignment should enter transcription");
+        controller2.trigger();
+        exec_task.abort();
+        let _ = exec_task.await;
+
+        let row = sqlx::query(
+            "SELECT status,attempts,lease_owner,lease_expires_at_ms FROM rendition_alignments WHERE rendition_id=?",
+        )
+        .bind(&rend_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(row.get::<&str, _>("status"), "running");
+        assert_eq!(row.get::<i64, _>("attempts"), 1);
+        assert!(row.get::<Option<String>, _>("lease_owner").is_some());
+        assert!(row.get::<i64, _>("lease_expires_at_ms") > crate::auth::now_ms());
+
+        // Cannot be preempted while lease is still live.
+        assert!(align_worker.claim().await.unwrap().is_none());
+        align_worker.recover_batch(0).await.unwrap();
+        let still_running: String =
+            sqlx::query_scalar("SELECT status FROM rendition_alignments WHERE rendition_id=?")
+                .bind(&rend_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(still_running, "running");
+
+        // After 60s expiry, recovery returns it to queued without consuming an attempt.
+        sqlx::query("UPDATE rendition_alignments SET lease_expires_at_ms=? WHERE rendition_id=?")
+            .bind(crate::auth::now_ms() - 1)
+            .bind(&rend_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        align_worker.recover_batch(0).await.unwrap();
+        let recovered = sqlx::query(
+            "SELECT status,attempts,lease_owner FROM rendition_alignments WHERE rendition_id=?",
+        )
+        .bind(&rend_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(recovered.get::<&str, _>("status"), "queued");
+        assert_eq!(recovered.get::<i64, _>("attempts"), 0);
+        assert!(recovered.get::<Option<String>, _>("lease_owner").is_none());
+    }
+
+    #[tokio::test]
+    async fn worker_cleanup_preserves_sqlite_error_code_without_premature_stringification() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("app.sqlite");
+        crate::db::migrate(&db).await.unwrap();
+        let pool = crate::db::open_checked(&db).await.unwrap();
+        let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
+        let user_id = uuid::Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO users(id,username,username_normalized,display_name,password_hash,role,created_at_ms,updated_at_ms) VALUES(?,'u1','u1','U1','x','admin',1,1)")
+            .bind(&user_id).execute(&pool).await.unwrap();
+        let import_id = uuid::Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO imports(id,owner_id,book_title,status,file_count,total_bytes,created_at_ms,updated_at_ms) VALUES(?,?,'Book','committed',1,10,1,1)")
+            .bind(&import_id).bind(&user_id).execute(&pool).await.unwrap();
+        let sentinel = format!("SENTINEL_IMPORT_CLEANUP_{}", uuid::Uuid::new_v4());
+        sqlx::query(&format!(
+            "CREATE TRIGGER fail_import_expire BEFORE DELETE ON imports \
+             BEGIN SELECT RAISE(ABORT, '{sentinel}'); END"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let worker = crate::tts::worker::Worker::new(pool.clone(), media);
+        let err = worker
+            .cleanup()
+            .await
+            .expect_err("expected import expire trigger error");
+        let line = format_error_line("tts_cleanup", None, err.as_ref());
+        assert!(line.contains("op=tts_cleanup"), "{line}");
+        assert!(line.contains("err_kind=sqlite"), "{line}");
+        assert!(line.contains("sqlite_code=1811"), "{line}");
+        assert!(!line.contains(&sentinel), "sentinel leaked: {line}");
+    }
+}
