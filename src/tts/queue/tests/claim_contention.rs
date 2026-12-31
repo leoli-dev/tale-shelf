@@ -117,19 +117,65 @@ async fn explain_plan(
     id: Option<&str>,
 ) -> Vec<String> {
     let query = format!("EXPLAIN QUERY PLAN {sql}");
-    let rows = if let Some(id) = id {
-        sqlx::query(&query)
-            .bind(now)
-            .bind(id)
-            .fetch_all(pool)
-            .await
-            .unwrap()
+    let statement = if let Some(id) = id {
+        sqlx::query(&query).bind(now).bind(id)
+    } else if sql == claim::NEXT_DUE_SQL {
+        sqlx::query(&query).bind(now + 2_000).bind(now)
     } else {
-        sqlx::query(&query).bind(now).fetch_all(pool).await.unwrap()
+        sqlx::query(&query).bind(now)
     };
+    let rows = statement.fetch_all(pool).await.unwrap();
     rows.into_iter()
         .map(|row| row.get::<String, _>("detail"))
         .collect()
+}
+
+async fn idle_wait_at(worker: &Worker, start_ms: i64, elapsed_ms: i64) -> Duration {
+    let mut times = [start_ms, start_ms + elapsed_ms].into_iter();
+    let (claimed, wait) = worker
+        .claim_with_read_clock(|| times.next().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(claimed, None);
+    wait
+}
+
+#[tokio::test]
+async fn claim_idle_wait_accounts_for_read_time_and_resumed_retries() {
+    let f = Fixture::new().await;
+    let now = 10_000;
+    assert_eq!(idle_wait_at(&f.w, now, 0).await, Duration::from_secs(2));
+    assert_eq!(
+        idle_wait_at(&f.w, now, 800).await,
+        Duration::from_millis(1200)
+    );
+    assert_eq!(
+        idle_wait_at(&f.w, now, 2200).await,
+        Duration::from_millis(50)
+    );
+
+    let id = f.add("暂停后恢复").await;
+    sqlx::query("UPDATE tts_jobs SET status='retry_wait',next_attempt_at_ms=? WHERE id=?")
+        .bind(now + 600)
+        .bind(&id)
+        .execute(&f.w.pool)
+        .await
+        .unwrap();
+    for (elapsed, expected) in [(0, 600), (200, 400), (590, 50), (800, 50)] {
+        assert_eq!(
+            idle_wait_at(&f.w, now, elapsed).await,
+            Duration::from_millis(expected)
+        );
+    }
+    f.control(&id, "pause").await;
+    assert_eq!(idle_wait_at(&f.w, now, 0).await, Duration::from_secs(2));
+    f.control(&id, "resume").await;
+    assert_eq!(f.status(&id).await, "queued");
+    assert_eq!(
+        idle_wait_at(&f.w, now + 300, 0).await,
+        Duration::from_millis(300)
+    );
+    assert_eq!(f.w.claim().await.unwrap().as_deref(), Some(id.as_str()));
 }
 
 #[tokio::test]
@@ -157,16 +203,14 @@ async fn blocked_scale_queue_skips_write_lock_keeps_stable_plan_and_advances_whe
     // Verify completely idle queue never acquires the SQLite write lock.
     {
         let writer_tx = f.w.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        let (claimed, wait) = f.w.claim_with_wait().await.unwrap();
-        assert!(claimed.is_none());
-        assert_eq!(wait, Duration::from_secs(2));
+        assert_eq!(idle_wait_at(&f.w, 0, 0).await, Duration::from_secs(2));
         writer_tx.rollback().await.unwrap();
     }
 
     // Seed production-scale history (3,618 jobs, 3,632 attempts):
     // 2,901 completed + 716 queued pending + 1 retry_wait poll not yet due,
     // plus 200 extra paused pending jobs that must not be scanned.
-    let now = crate::auth::now_ms();
+    let now = 10_000;
     let poll_id = "scale-poll".to_string();
     let mut tx = f.w.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
     for i in 0..2901 {
@@ -273,29 +317,34 @@ async fn blocked_scale_queue_skips_write_lock_keeps_stable_plan_and_advances_whe
         if analyzed {
             sqlx::query("ANALYZE").execute(&f.w.pool).await.unwrap();
         }
-        let select_plan = explain_plan(&f.w.pool, claim::SELECT_CANDIDATE_SQL, now, None).await;
-        assert!(
-            select_plan
-                .iter()
-                .any(|d| d.contains("tts_factory_attempts_live_slot")),
-            "expected partial live-slot index (analyzed={analyzed}): {select_plan:?}"
-        );
-        assert!(
-            select_plan
-                .iter()
-                .any(|d| d.contains("tts_factory_deletions_slot")),
-            "expected partial deletion-slot index (analyzed={analyzed}): {select_plan:?}"
-        );
-        assert!(
-            select_plan.iter().any(|d| d.contains("tts_jobs_claim")),
-            "expected tts_jobs_claim index (analyzed={analyzed}): {select_plan:?}"
-        );
-        assert!(
-            !select_plan.iter().any(|d| d.starts_with("SCAN tts_jobs")
-                || (d.starts_with("SCAN tts_factory_")
-                    && !d.contains("USING INDEX tts_factory_deletions_slot"))),
-            "unexpected full scan in candidate plan (analyzed={analyzed}): {select_plan:?}"
-        );
+        for sql in [claim::SELECT_CANDIDATE_SQL, claim::NEXT_DUE_SQL] {
+            let select_plan = explain_plan(&f.w.pool, sql, now, None).await;
+            assert!(
+                select_plan
+                    .iter()
+                    .any(|d| d.contains("tts_factory_attempts_live_slot")),
+                "expected partial live-slot index (analyzed={analyzed}): {select_plan:?}"
+            );
+            assert!(
+                select_plan
+                    .iter()
+                    .any(|d| d.contains("tts_factory_deletions_slot")),
+                "expected partial deletion-slot index (analyzed={analyzed}): {select_plan:?}"
+            );
+            assert!(
+                select_plan.iter().any(|d| d.contains("tts_jobs_claim")),
+                "expected tts_jobs_claim index (analyzed={analyzed}): {select_plan:?}"
+            );
+            assert!(
+                !select_plan.iter().any(|d| d.starts_with("SCAN tts_jobs")
+                    || d == "SCAN j"
+                    || d == "SCAN a"
+                    || d == "SCAN r"
+                    || (d.starts_with("SCAN tts_factory_")
+                        && !d.contains("USING INDEX tts_factory_deletions_slot"))),
+                "unexpected full scan in candidate plan (analyzed={analyzed}): {select_plan:?}"
+            );
+        }
 
         let recheck_plan =
             explain_plan(&f.w.pool, claim::RECHECK_CANDIDATE_SQL, now, Some(&poll_id)).await;
@@ -311,26 +360,52 @@ async fn blocked_scale_queue_skips_write_lock_keeps_stable_plan_and_advances_whe
     // must return None immediately without ever requesting the SQLite write lock.
     {
         let writer_tx = f.w.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        let (claimed, wait) = f.w.claim_with_wait().await.unwrap();
-        assert!(claimed.is_none());
-        assert_eq!(wait, Duration::from_secs(2));
+        assert_eq!(idle_wait_at(&f.w, now, 0).await, Duration::from_secs(2));
         writer_tx.rollback().await.unwrap();
+    }
+
+    // 716 个同源重试相隔 5 ms 到期，均被远端轮询占槽阻挡。
+    let updated = sqlx::query(
+        "UPDATE tts_jobs SET status='retry_wait', next_attempt_at_ms=? + (queue_rank-2999)*5
+         WHERE status='queued'",
+    )
+    .bind(now)
+    .execute(&f.w.pool)
+    .await
+    .unwrap();
+    assert_eq!(updated.rows_affected(), 716);
+    for offset in [0, 2_000, 3_500] {
+        assert_eq!(
+            idle_wait_at(&f.w, now + offset, 0).await,
+            Duration::from_secs(2)
+        );
     }
 
     // When Retry-After is due sooner than 2s, wait tracks the remaining delay instead of overshooting.
     sqlx::query("UPDATE tts_jobs SET next_attempt_at_ms=? WHERE id=?")
-        .bind(crate::auth::now_ms() + 600)
+        .bind(now + 600)
         .bind(&poll_id)
         .execute(&f.w.pool)
         .await
         .unwrap();
     {
         let writer_tx = f.w.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        let (claimed, wait) = f.w.claim_with_wait().await.unwrap();
-        assert!(claimed.is_none());
-        assert!(wait < Duration::from_secs(2), "wait was {wait:?}");
+        assert_eq!(
+            idle_wait_at(&f.w, now, 200).await,
+            Duration::from_millis(400)
+        );
+        assert_eq!(
+            idle_wait_at(&f.w, now, 800).await,
+            Duration::from_millis(50)
+        );
         writer_tx.rollback().await.unwrap();
     }
+
+    sqlx::query("UPDATE tts_jobs SET status='queued',next_attempt_at_ms=NULL WHERE status='retry_wait' AND id!=?")
+        .bind(&poll_id)
+        .execute(&f.w.pool)
+        .await
+        .unwrap();
 
     // Once the poll job's Retry-After expires, claim selects and leases that exact poll job.
     sqlx::query("UPDATE tts_jobs SET next_attempt_at_ms=? WHERE id=?")
@@ -445,25 +520,32 @@ async fn phase_race_handles_revoked_eligibility_priority_preemption_and_multi_po
         .await
         .unwrap();
     let steady = f.add("持续写入不饿死").await;
-    let stop_noise = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let noise_pool = f.w.pool.clone();
-    let noise_book = f.book.clone();
-    let noise_flag = stop_noise.clone();
-    let noise_task = tokio::spawn(async move {
-        while !noise_flag.load(std::sync::atomic::Ordering::Relaxed) {
-            let _ = sqlx::query("UPDATE books SET updated_at_ms=updated_at_ms+1 WHERE id=?")
-                .bind(&noise_book)
-                .execute(&noise_pool)
-                .await;
-            tokio::task::yield_now().await;
-        }
-    });
+    let gate = Arc::new(TestGate::new());
+    gate.arm();
     let mut w3 = f.w.clone();
     w3.id = "worker-race-3".into();
-    let claimed_under_noise = w3.claim().await.unwrap();
-    stop_noise.store(true, std::sync::atomic::Ordering::Relaxed);
-    noise_task.await.unwrap();
-    assert_eq!(claimed_under_noise.as_deref(), Some(steady.as_str()));
+    w3.claim_gate = Some(gate.clone());
+    let claim = w3.claim();
+    tokio::pin!(claim);
+    // 每次预选后都由另一连接提交写入。前两次必须重排，第三次必须直接领取。
+    for round in 1..=3 {
+        tokio::select! {
+            result = &mut claim => panic!("第 {round} 次预选前就结束了领取 {result:?}"),
+            _ = gate.entered() => {}
+        }
+        let updated = sqlx::query("UPDATE books SET updated_at_ms=updated_at_ms+1 WHERE id=?")
+            .bind(&f.book)
+            .execute(&f.w.pool)
+            .await
+            .unwrap();
+        assert_eq!(updated.rows_affected(), 1);
+        gate.arm();
+        gate.release();
+    }
+    tokio::select! {
+        result = &mut claim => assert_eq!(result.unwrap().as_deref(), Some(steady.as_str())),
+        _ = gate.entered() => panic!("超过两次重排上限"),
+    }
 
     // 4) Two independent SqlitePools (cross-process simulation) racing on single-slot factory
     // provider: exactly one worker claims one job, and zero double-claims occur.
@@ -722,7 +804,7 @@ async fn claim_preserves_ordering_ready_pause_non_current_block_demo_and_recogni
         "paused",
         0,
         10,
-        Some(crate::auth::now_ms() + 60_000),
+        Some(10_600),
         "pending",
         None,
     )
@@ -757,7 +839,10 @@ async fn claim_preserves_ordering_ready_pause_non_current_block_demo_and_recogni
     tx.commit().await.unwrap();
 
     // Peer is blocked by non-current uncertain attempt; holder is not due yet.
-    assert!(f.w.claim().await.unwrap().is_none());
+    assert_eq!(
+        idle_wait_at(&f.w, 10_000, 0).await,
+        Duration::from_millis(600)
+    );
 
     // Once holder is due, it is claimed even while paused, and keeps control='pause'.
     sqlx::query("UPDATE tts_jobs SET next_attempt_at_ms=0 WHERE id='fac-noncurr-holder'")

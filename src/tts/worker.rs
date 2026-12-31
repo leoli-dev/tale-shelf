@@ -98,7 +98,7 @@ impl TestGate {
     pub fn release(&self) {
         *self.released.lock().unwrap() = true;
         self.cv.notify_all();
-        self.async_release.notify_waiters();
+        // 每次 arm 只拦住一个调用，避免额外的唤醒许可让下一轮直接通过。
         self.async_release.notify_one();
     }
 }

@@ -101,6 +101,20 @@ AND (
     };
 }
 
+macro_rules! candidate_rowids {
+    () => {
+        "\
+candidate_rowids AS (
+    SELECT rowid AS rid FROM tts_jobs WHERE status IN ('queued', 'retry_wait')
+    UNION ALL
+    SELECT DISTINCT j.rowid AS rid
+    FROM factory_slot_live f
+    CROSS JOIN tts_jobs j ON j.id = f.job_id
+    WHERE j.status = 'paused'
+)"
+    };
+}
+
 pub(crate) const SELECT_CANDIDATE_SQL: &str = concat!(
     "WITH ",
     shared_ctes!(),
@@ -110,15 +124,9 @@ running_by_owner AS MATERIALIZED (
     FROM tts_jobs
     WHERE status = 'running'
     GROUP BY owner_id
-),
-candidate_rowids AS (
-    SELECT rowid AS rid FROM tts_jobs WHERE status IN ('queued', 'retry_wait')
-    UNION ALL
-    SELECT DISTINCT j.rowid AS rid
-    FROM factory_slot_live f
-    CROSS JOIN tts_jobs j ON j.id = f.job_id
-    WHERE j.status = 'paused'
-)
+),\n",
+    candidate_rowids!(),
+    "\n\
 SELECT j.id
 FROM candidate_rowids c
 CROSS JOIN tts_jobs j ON j.rowid = c.rid
@@ -148,22 +156,21 @@ FROM tts_jobs j
     eligible_predicate!()
 );
 
-const NEXT_DUE_SQL: &str = "\
-SELECT min(next_attempt_at_ms) FROM (
-    SELECT next_attempt_at_ms
-    FROM tts_jobs
-    WHERE status = 'retry_wait'
-      AND next_attempt_at_ms > ?1
-      AND next_attempt_at_ms < ?2
-    UNION ALL
-    SELECT j.next_attempt_at_ms
-    FROM tts_factory_attempts a
-    CROSS JOIN tts_jobs j ON j.id = a.job_id
-    WHERE a.phase IN ('uncertain', 'resend', 'poll')
-      AND j.status IN ('queued', 'retry_wait', 'paused')
-      AND j.next_attempt_at_ms > ?1
-      AND j.next_attempt_at_ms < ?2
-)";
+// 用窗口上界 ?1 复核资格，只有尚未到期且没有其他阻挡的任务才需要提前唤醒。
+pub(in crate::tts) const NEXT_DUE_SQL: &str = concat!(
+    "WITH ",
+    shared_ctes!(),
+    ",\n",
+    candidate_rowids!(),
+    "\nSELECT min(j.next_attempt_at_ms)
+FROM candidate_rowids c
+CROSS JOIN tts_jobs j ON j.rowid = c.rid
+",
+    job_joins!(),
+    "\nWHERE j.next_attempt_at_ms > ?2 AND j.next_attempt_at_ms <= ?1
+  AND ",
+    eligible_predicate!()
+);
 
 const CLAIM_UPDATE_SQL: &str = "\
 UPDATE tts_jobs
@@ -181,17 +188,10 @@ enum Phase2Outcome {
     Retry,
 }
 
-fn idle_wait(now: i64, next_due: Option<i64>) -> Duration {
-    let Some(due) = next_due else {
-        return Duration::from_millis(IDLE_WAIT_MS as u64);
-    };
-    let remaining = due.saturating_sub(now);
-    Duration::from_millis(remaining.clamp(MIN_DUE_WAIT_MS, IDLE_WAIT_MS) as u64)
-}
-
 async fn read_candidate(
     conn: &mut SqliteConnection,
     now: i64,
+    horizon: i64,
 ) -> std::result::Result<(Option<String>, i64, Option<i64>), sqlx::Error> {
     let mut tx = conn.begin().await?;
     let candidate: Option<String> = sqlx::query_scalar(SELECT_CANDIDATE_SQL)
@@ -205,11 +205,10 @@ async fn read_candidate(
         (version, None)
     } else {
         let next_due: Option<i64> = sqlx::query_scalar(NEXT_DUE_SQL)
+            .bind(horizon)
             .bind(now)
-            .bind(now.saturating_add(IDLE_WAIT_MS))
-            .fetch_optional(&mut *tx)
-            .await?
-            .flatten();
+            .fetch_one(&mut *tx)
+            .await?;
         (0, next_due)
     };
     tx.rollback().await?;
@@ -270,14 +269,26 @@ impl Worker {
     }
 
     pub(in crate::tts) async fn claim_with_wait(&self) -> Result<(Option<String>, Duration)> {
+        self.claim_with_read_clock(crate::auth::now_ms).await
+    }
+
+    pub(in crate::tts) async fn claim_with_read_clock(
+        &self,
+        mut now_ms: impl FnMut() -> i64,
+    ) -> Result<(Option<String>, Duration)> {
         let mut conn = self.pool.acquire().await?;
         let mut reorder_retries = 0usize;
 
         for _ in 0..MAX_CLAIM_ATTEMPTS {
-            let read_now = crate::auth::now_ms();
-            let (candidate, read_version, next_due) = read_candidate(&mut conn, read_now).await?;
+            let read_now = now_ms();
+            let horizon = read_now.saturating_add(IDLE_WAIT_MS);
+            let (candidate, read_version, next_due) =
+                read_candidate(&mut conn, read_now, horizon).await?;
             let Some(candidate_id) = candidate else {
-                return Ok((None, idle_wait(read_now, next_due)));
+                // 回滚后扣除读事务耗时。已到期也退让 50 ms，空闲时最多等 2 秒再检查跨进程写入。
+                let remaining = next_due.unwrap_or(horizon).saturating_sub(now_ms());
+                let wait_ms = remaining.clamp(MIN_DUE_WAIT_MS, IDLE_WAIT_MS);
+                return Ok((None, Duration::from_millis(wait_ms as u64)));
             };
 
             #[cfg(test)]
