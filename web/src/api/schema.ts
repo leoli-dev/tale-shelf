@@ -1,5 +1,5 @@
 /**
- * 源文件 SHA-256： da006963cb1c8a31a743a2d84dd99c5135ed66f0ddb73d55a921387c181f178f
+ * 源文件 SHA-256： 475864577fad93c41cc098d019cfab19ebdfee335a6debdbe8a1c3c5f220b349
  * 生成命令 npm run api:generate
  * 校验命令 npm run api:check
  */
@@ -1685,7 +1685,7 @@ export interface paths {
         put?: never;
         /**
          * 提交批量生成
-         * @description 在同一事务中重新计算。优先排除已有当前修订音频的节，再排除完全一致的活动任务。即使 skip_existing=false，仍按与单节及重试相同的完整条件去重，包括用户、修订、来源、模型、冻结参考声音、规范化选项和位置规则。批量任务没有位置规则，不与带规则的单节任务冲突。最多新增 2,000 个任务，空结果不写入。幂等重放返回原结果，不更改图书默认值。
+         * @description 提交前只读预检范围、声音授权与逐节校验，避免确定性校验错误产生脏数据；写入阶段自动按顺序分事务切片，每事务最多新增 2,000 个任务，归属同一个逻辑 batch_id，并返回写入批数 chunks。优先排除已有当前修订音频的节，再排除完全一致的活动任务。即使 skip_existing=false，仍按与单节及重试相同的完整条件去重，包括用户、修订、来源、模型、冻结参考声音、规范化选项和位置规则。批量任务没有位置规则，不与带规则的单节任务冲突。启用 X-TTS-Planner 时仍保持最多 32 节上限。空结果不写入；断线或中断后携带同一 Idempotency-Key 可继续完成或重放原结果，不更改图书默认值。
          */
         post: operations["generate_batch"];
         delete?: never;
@@ -1745,9 +1745,29 @@ export interface paths {
         put?: never;
         /**
          * 取消批次
-         * @description 暂停排队任务或请求在当前片段结束后暂停。若运行任务的取消已受理，返回 200 和未变更的任务，继续等待取消。
+         * @description 取消批次中未完成的任务；若批次仍在分事务写入中，同时终止后续切片并锁定幂等结果，防止重放复活。
          */
         post: operations["cancel_batch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/batches/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 重试批次中的失败任务
+         * @description 按目录顺序分事务（每事务最多 2,000 条）统一重试本批次内可重试的失败成员。Factory 失败成员优先按当前可复用轮次重试，复用已过期或不可复用时自动回退为完全重试；待清理（needs_disposal）、质检阻断、纯检查任务、授权失效或已有相同活动任务的成员会被跳过而不中断整批。返回最新 QueueView。
+         */
+        post: operations["retry_batch"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3575,6 +3595,8 @@ export interface components {
             queued: number;
             skipped: number;
             already_queued: number;
+            /** @description 本次写入实际提交的事务批数（每事务最多新增 2,000 个任务）。 */
+            chunks: number;
         };
         BatchGroup: {
             id: string;
@@ -13479,6 +13501,7 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description JSON 请求体最大 1 MiB，以容纳整书大批量重排时的 job_ids。 */
         requestBody: {
             content: {
                 "application/json": {
@@ -15874,7 +15897,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description 请求失败 */
+            /** @description 没有需要排队的节返回 BATCH_NOTHING_TO_QUEUE；同一本书已有另一个拆批提交正在写入返回 BATCH_ADMISSION_IN_PROGRESS。 */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -16144,6 +16167,110 @@ export interface operations {
         };
     };
     cancel_batch: {
+        parameters: {
+            query?: never;
+            header: {
+                /**
+                 * @description 必须与 TALESHELF_ORIGIN 设置的 HTTPS 源完全相同，包含非默认端口，末尾不加斜杠。浏览器会自动设置此头。
+                 * @example https://localhost:8443
+                 */
+                Origin: components["parameters"]["Origin"];
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    /** @description 网关根据 Accept-Encoding 协商队列 JSON 的编码。 */
+                    Vary?: string;
+                    /** @description 客户端支持且队列 JSON 达到网关压缩阈值时返回 gzip，否则省略。 */
+                    "Content-Encoding"?: "gzip";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueueView"];
+                };
+            };
+            /** @description 请求失败 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description 请求失败 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description 请求失败 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description 请求失败 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description 请求失败 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description 请求失败 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description 请求失败 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description 请求失败 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    retry_batch: {
         parameters: {
             query?: never;
             header: {

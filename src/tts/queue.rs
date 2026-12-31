@@ -31,6 +31,8 @@ use sqlx::{Row, SqliteConnection};
 /// `POST /sections/{id}/generate` 接受的 JSON 请求体上限，
 /// 包含一份 16 MiB 的语音工厂配置和字段、结尾等开销。详见 OpenAPI。
 pub(crate) const FACTORY_GENERATE_BODY_LIMIT: usize = 17 * 1024 * 1024;
+/// `PUT /queue/order` 接受的 JSON 请求体上限，容纳整书大批量重排时的 `job_ids`。
+pub(crate) const QUEUE_ORDER_BODY_LIMIT: usize = 1024 * 1024;
 pub fn routes(state: LibraryState) -> Router {
     routes_with_exceptions(
         state,
@@ -104,8 +106,12 @@ pub(crate) fn routes_with_exceptions(state: LibraryState, exceptions: String) ->
         .route("/api/v1/jobs/filters", get(history::filters))
         .route("/api/v1/jobs/{id}", get(job))
         .route("/api/v1/jobs/{id}/{action}", post(control))
-        .route("/api/v1/queue/order", put(order))
+        .route(
+            "/api/v1/queue/order",
+            put(order).layer(axum::extract::DefaultBodyLimit::max(QUEUE_ORDER_BODY_LIMIT)),
+        )
         .route("/api/v1/queue/{action}", post(queue_control))
+        .layer(axum::Extension(batches::AdmissionFlights::default()))
         .layer(axum::Extension(exceptions))
         .with_state(state)
 }
@@ -652,6 +658,18 @@ async fn prepare_admission(
     })
 }
 
+pub(crate) async fn next_queue_rank(c: &mut SqliteConnection) -> Result<i64, ApiError> {
+    sqlx::query_scalar(
+        "SELECT max(
+            coalesce((SELECT max(queue_rank) FROM tts_jobs), 0),
+            coalesce((SELECT max(reserved_rank_end) FROM tts_batches WHERE admission_state='admitting'), 0)
+        ) + 1",
+    )
+    .fetch_one(c)
+    .await
+    .map_err(internal)
+}
+
 async fn admit_with_policy(
     c: &mut SqliteConnection,
     user: &str,
@@ -659,8 +677,20 @@ async fn admit_with_policy(
     input: Generate,
     plan: Option<PlanRequest<'_>>,
 ) -> Result<String, ApiError> {
+    admit_with_policy_at(c, user, section, input, plan, None, "queued").await
+}
+
+async fn admit_with_policy_at(
+    c: &mut SqliteConnection,
+    user: &str,
+    section: &str,
+    input: Generate,
+    plan: Option<PlanRequest<'_>>,
+    rank: Option<i64>,
+    initial_status: &str,
+) -> Result<String, ApiError> {
     let admission = prepare_admission(c, user, section, &input, plan).await?;
-    insert_admission(c, user, section, input, admission).await
+    insert_admission_with(c, user, section, input, admission, rank, initial_status).await
 }
 
 async fn insert_admission(
@@ -669,6 +699,18 @@ async fn insert_admission(
     section: &str,
     input: Generate,
     admission: Admission,
+) -> Result<String, ApiError> {
+    insert_admission_with(c, user, section, input, admission, None, "queued").await
+}
+
+async fn insert_admission_with(
+    c: &mut SqliteConnection,
+    user: &str,
+    section: &str,
+    input: Generate,
+    admission: Admission,
+    rank: Option<i64>,
+    initial_status: &str,
 ) -> Result<String, ApiError> {
     let Admission {
         section: s,
@@ -680,12 +722,13 @@ async fn insert_admission(
         planner,
     } = admission;
     let enabled = planner.is_some();
-    let rank: i64 = sqlx::query_scalar("SELECT coalesce(max(queue_rank),0)+1 FROM tts_jobs")
-        .fetch_one(&mut *c)
-        .await
-        .map_err(internal)?;
+    let rank = match rank {
+        Some(rank) => rank,
+        None => next_queue_rank(c).await?,
+    };
     let id = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO tts_jobs(id,owner_id,kind,book_id,section_id,section_revision_id,provider_id,model_key,voice_key,options_json,status,queue_rank,created_at_ms,updated_at_ms) VALUES(?,?,'section',?,?,?,?,?,?,?,'queued',?,?,?)").bind(&id).bind(user).bind(s.get::<&str,_>("book_id")).bind(section).bind(s.get::<&str,_>("current_revision_id")).bind(m.get::<&str,_>("provider_id")).bind(m.get::<&str,_>("model_key")).bind(&voice).bind(options).bind(rank).bind(crate::auth::now_ms()).bind(crate::auth::now_ms()).execute(&mut *c).await.map_err(internal)?;
+    let now = crate::auth::now_ms();
+    sqlx::query("INSERT INTO tts_jobs(id,owner_id,kind,book_id,section_id,section_revision_id,provider_id,model_key,voice_key,options_json,status,queue_rank,created_at_ms,updated_at_ms) VALUES(?,?,'section',?,?,?,?,?,?,?,?,?,?,?)").bind(&id).bind(user).bind(s.get::<&str,_>("book_id")).bind(section).bind(s.get::<&str,_>("current_revision_id")).bind(m.get::<&str,_>("provider_id")).bind(m.get::<&str,_>("model_key")).bind(&voice).bind(options).bind(initial_status).bind(rank).bind(now).bind(now).execute(&mut *c).await.map_err(internal)?;
     sqlx::query("UPDATE tts_jobs SET voice_key=?,preset_id=?,preset_name=?,reference_voice_id=?,reference_voice_name=?,reference_version=(SELECT version FROM reference_voices WHERE id=?) WHERE id=?")
         .bind(&voice)
         .bind(&input.preset_id)

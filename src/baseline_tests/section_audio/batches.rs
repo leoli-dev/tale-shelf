@@ -93,12 +93,24 @@ async fn batch_large_book_bounded_eligible_text_and_index_plans() {
     assert_eq!(preview["skipped"], 17);
     assert_eq!(preview["will_queue"], 4080);
     assert_eq!(preview["total_chars"], 500_000 + 4079 * 4);
-    assert_eq!(
-        a.batch(a.batch_input().await, "large-cap").await.1["error"]["code"],
-        "BATCH_LIMIT_EXCEEDED"
+    let chunk_sizes = std::sync::Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
+    let recorded = chunk_sizes.clone();
+    let _hook = crate::tts::queue::batches::test_hooks::install(
+        "large-auto-split",
+        std::sync::Arc::new(move |ev| {
+            recorded.lock().unwrap().push(ev.inserted_in_tx);
+            Box::pin(async { crate::tts::queue::batches::test_hooks::HookAction::Continue })
+        }),
     );
-    assert_eq!(a.count("tts_jobs").await, 0);
-    assert_eq!(a.count("tts_batches").await, 0);
+    let (status, submitted) = a.batch(a.batch_input().await, "large-auto-split").await;
+    assert_eq!(status, StatusCode::CREATED, "{submitted}");
+    assert_eq!(submitted["queued"], 4080);
+    assert_eq!(submitted["skipped"], 17);
+    assert_eq!(submitted["already_queued"], 0);
+    assert_eq!(submitted["chunks"], 3);
+    assert_eq!(*chunk_sizes.lock().unwrap(), vec![2000, 2000, 80]);
+    assert_eq!(a.count("tts_jobs").await, 4080);
+    assert_eq!(a.count("tts_batches").await, 1);
     for (name, sql, expected) in [
         ("explicit IDs", "EXPLAIN QUERY PLAN SELECT s.id FROM json_each('[\"section\"]') selected CROSS JOIN sections s ON s.id=selected.value JOIN chapters c ON c.id=s.chapter_id WHERE c.book_id='book' AND (c.position,c.id,s.position,s.id)>(-1,'',-1,'') ORDER BY c.position,c.id,s.position,s.id LIMIT 128", "sqlite_autoindex_sections_1"),
         ("audio", "EXPLAIN QUERY PLAN SELECT 1 FROM audio_renditions WHERE section_id='s' AND section_revision_id='r'", "audio_renditions_revision"),
@@ -685,16 +697,14 @@ async fn batch_limit_2000() {
     let a = AudioFixture::new().await;
     let ids = a.add_sections(2000).await;
     assert_eq!(a.preview(a.batch_input().await).await["will_queue"], 2001);
-    let (s, v) = a.batch(a.batch_input().await, "too-many-sections").await;
-    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(v["error"]["code"], "BATCH_LIMIT_EXCEEDED");
-    assert_eq!(a.count("tts_batches").await, 0);
-    assert_eq!(a.count("tts_jobs").await, 0);
+    // Exactly 2,000 sections commits in 1 transaction.
     let mut input = a.batch_input().await;
     input["scope"] = json!({"kind":"sections","section_ids":ids});
     let (s, v) = a.batch(input, "exactly-2000").await;
     assert_eq!(s, StatusCode::CREATED, "{v}");
     assert_eq!(v["queued"], 2000);
+    assert_eq!(v["chunks"], 1);
+    assert_eq!(a.count("tts_batches").await, 1);
     assert_eq!(a.count("tts_jobs").await, 2000);
     // Historical orphan metadata must not multiply member projection work.
     sqlx::query("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<10000) INSERT INTO tts_batches(id,owner_id,book_id,label,created_at_ms) SELECT 'history-'||x,?,?,'旧批次',x FROM n")
@@ -718,6 +728,33 @@ async fn batch_limit_2000() {
         queue.to_string().len()
     );
     assert!(elapsed < std::time::Duration::from_secs(10));
+    // 2,001 sections auto-splits into 2 transactions (2,000 + 1) under one logical batch.
+    let b = AudioFixture::new().await;
+    b.add_sections(2000).await;
+    let sizes = std::sync::Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
+    let recorded = sizes.clone();
+    let _hook = crate::tts::queue::batches::test_hooks::install(
+        "split-2001",
+        std::sync::Arc::new(move |ev| {
+            recorded.lock().unwrap().push(ev.inserted_in_tx);
+            Box::pin(async { crate::tts::queue::batches::test_hooks::HookAction::Continue })
+        }),
+    );
+    let (s, v) = b.batch(b.batch_input().await, "split-2001").await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(v["queued"], 2001);
+    assert_eq!(v["chunks"], 2);
+    assert_eq!(*sizes.lock().unwrap(), vec![2000, 1]);
+    assert_eq!(b.count("tts_batches").await, 1);
+    assert_eq!(b.count("tts_jobs").await, 2001);
+    let ordinals: Vec<i64> = sqlx::query_scalar(
+        "SELECT batch_ordinal FROM tts_jobs WHERE batch_id=? ORDER BY batch_ordinal",
+    )
+    .bind(v["batch_id"].as_str().unwrap())
+    .fetch_all(&b.f.pool)
+    .await
+    .unwrap();
+    assert_eq!(ordinals, (0..2001i64).collect::<Vec<_>>());
 }
 #[tokio::test]
 async fn export_contract_fixtures_batches_and_owner_scoping() {
@@ -740,6 +777,23 @@ async fn export_contract_fixtures_batches_and_owner_scoping() {
     }
     let group = a.call("GET", "/queue", Value::Null).await.1["batches"][0].clone();
     assert_eq!(group["status"], "canceled");
+    // Export /batches/{id}/retry wire against a failed member in the batch.
+    sqlx::query("UPDATE tts_jobs SET status='failed',error_code='TTS_ERROR',error_message='失败',finished_at_ms=? WHERE batch_id=?")
+        .bind(crate::auth::now_ms())
+        .bind(batch)
+        .execute(&a.f.pool)
+        .await
+        .unwrap();
+    let (s, retried) = a
+        .call("POST", &format!("/batches/{batch}/retry"), Value::Null)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{retried}");
+    assert_eq!(retried["batches"][0]["status"], "queued");
+    wires.push(json!({"path":"/batches/{id}/retry","method":"post","status":200,"request":null,"response":retried}));
+    let (s, _) = a
+        .call("POST", &format!("/batches/{batch}/cancel"), Value::Null)
+        .await;
+    assert_eq!(s, StatusCode::OK);
     let (s,_,_)=a.f.call("POST","/admin/users",&a.c,&a.t,None,json!({"username":"partner","display_name":"家人","role":"user","password":"synthetic-partner-password"})).await;
     assert_eq!(s, StatusCode::CREATED);
     sqlx::query("UPDATE users SET must_change_password=0 WHERE username='partner'")
@@ -761,7 +815,7 @@ async fn export_contract_fixtures_batches_and_owner_scoping() {
         .await;
         assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
     }
-    for action in ["pause", "resume", "cancel"] {
+    for action in ["pause", "resume", "cancel", "retry"] {
         assert_eq!(
             call(
                 &a.f,
@@ -1191,4 +1245,326 @@ async fn batch_cancel_during_synthesis_preserves_completed_audio() {
         .unwrap();
     assert!(a.f.files.resolve(&path).unwrap().is_file());
     assert!(a.list().await["effective_rendition_id"].is_string());
+}
+
+#[tokio::test]
+async fn batch_auto_split_crash_recovery_idempotency_and_concurrency() {
+    let a = AudioFixture::new().await;
+    a.add_sections(2162).await;
+    let mut input = a.batch_input().await;
+    input["skip_existing"] = json!(false);
+    let key = "crash-resume-2163";
+    let first_batch = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let recorded_batch = first_batch.clone();
+    {
+        let _hook = crate::tts::queue::batches::test_hooks::install(
+            key,
+            std::sync::Arc::new(move |ev| {
+                if ev.chunk_index == 0 {
+                    *recorded_batch.lock().unwrap() = ev.batch_id.clone();
+                    assert_eq!(ev.inserted_in_tx, 2000);
+                    assert!(ev.has_more);
+                    return Box::pin(async {
+                        crate::tts::queue::batches::test_hooks::HookAction::AbortCrash
+                    });
+                }
+                Box::pin(async { crate::tts::queue::batches::test_hooks::HookAction::Continue })
+            }),
+        );
+        let (status, _) = a.batch(input.clone(), key).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    let batch_id = first_batch.lock().unwrap().clone();
+    assert!(!batch_id.is_empty());
+    assert_eq!(a.count("tts_batches").await, 1);
+    assert_eq!(a.count("tts_jobs").await, 2000);
+    let state: String = sqlx::query_scalar("SELECT admission_state FROM tts_batches WHERE id=?")
+        .bind(&batch_id)
+        .fetch_one(&a.f.pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "admitting");
+    // Simulate Worker completing section 0 and failing section 1 before replay.
+    let first_two: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM tts_jobs WHERE batch_id=? ORDER BY batch_ordinal LIMIT 2",
+    )
+    .bind(&batch_id)
+    .fetch_all(&a.f.pool)
+    .await
+    .unwrap();
+    let mut worker = crate::tts::worker::Worker::new(a.f.pool.clone(), a.f.files.clone());
+    worker.fake_enabled = true;
+    assert_eq!(
+        worker.claim().await.unwrap().as_deref(),
+        Some(first_two[0].as_str())
+    );
+    worker.execute(&first_two[0]).await.unwrap();
+    sqlx::query("UPDATE tts_jobs SET status='failed',finished_at_ms=? WHERE id=?")
+        .bind(crate::auth::now_ms())
+        .bind(&first_two[1])
+        .execute(&a.f.pool)
+        .await
+        .unwrap();
+    // Concurrent different-key submission for the same book is rejected while admitting.
+    let (status, conflict) = a
+        .batch(input.clone(), "different-key-while-admitting")
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
+    assert_eq!(conflict["error"]["code"], "BATCH_ADMISSION_IN_PROGRESS");
+    // Reusing the same key with a different body is rejected before resuming.
+    let mut altered = input.clone();
+    altered["skip_existing"] = json!(true);
+    let (status, reused) = a.batch(altered, key).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{reused}");
+    assert_eq!(reused["error"]["code"], "IDEMPOTENCY_KEY_REUSED");
+    // Replaying with the original key and body resumes the SAME batch without duplicating section 0 or 1.
+    let resumed_sizes = std::sync::Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
+    let recorded_resume = resumed_sizes.clone();
+    let _resume_hook = crate::tts::queue::batches::test_hooks::install(
+        key,
+        std::sync::Arc::new(move |ev| {
+            recorded_resume.lock().unwrap().push(ev.inserted_in_tx);
+            Box::pin(async { crate::tts::queue::batches::test_hooks::HookAction::Continue })
+        }),
+    );
+    let (status, resumed) = a.batch(input.clone(), key).await;
+    assert_eq!(status, StatusCode::CREATED, "{resumed}");
+    assert_eq!(resumed["batch_id"], batch_id);
+    assert_eq!(resumed["queued"], 2163);
+    assert_eq!(resumed["chunks"], 2);
+    assert_eq!(*resumed_sizes.lock().unwrap(), vec![163]);
+    assert_eq!(a.count("tts_batches").await, 1);
+    assert_eq!(a.count("tts_jobs").await, 2163);
+    let distinct_sections: i64 =
+        sqlx::query_scalar("SELECT count(DISTINCT section_id) FROM tts_jobs WHERE batch_id=?")
+            .bind(&batch_id)
+            .fetch_one(&a.f.pool)
+            .await
+            .unwrap();
+    assert_eq!(distinct_sections, 2163);
+    // Subsequent replay with the same key returns the exact cached 201 result.
+    let (status, replay) = a.batch(input, key).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(replay, resumed);
+}
+
+#[tokio::test]
+async fn batch_auto_split_mid_flight_pause_and_cancel_no_resurrection() {
+    // 1. Mid-flight pause propagates to chunk 2 so zero queued jobs leak.
+    let a = AudioFixture::new().await;
+    a.add_sections(2004).await;
+    let pool = a.f.pool.clone();
+    let app = a.f.app.clone();
+    let cookie = a.c.clone();
+    let csrf = a.t.clone();
+    let _pause_hook = crate::tts::queue::batches::test_hooks::install(
+        "mid-flight-pause",
+        std::sync::Arc::new(move |ev| {
+            let app = app.clone();
+            let cookie = cookie.clone();
+            let csrf = csrf.clone();
+            Box::pin(async move {
+                if ev.chunk_index == 0 {
+                    let req = Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/v1/batches/{}/pause", ev.batch_id))
+                        .header("cookie", &cookie)
+                        .header("x-csrf-token", &csrf)
+                        .header("origin", "https://localhost")
+                        .body(Body::empty())
+                        .unwrap();
+                    let resp = app.oneshot(req).await.unwrap();
+                    assert_eq!(resp.status(), StatusCode::OK);
+                }
+                crate::tts::queue::batches::test_hooks::HookAction::Continue
+            })
+        }),
+    );
+    let (status, submitted) = a.batch(a.batch_input().await, "mid-flight-pause").await;
+    assert_eq!(status, StatusCode::CREATED, "{submitted}");
+    assert_eq!(submitted["queued"], 2005);
+    assert_eq!(submitted["chunks"], 2);
+    let paused: i64 = sqlx::query_scalar("SELECT count(*) FROM tts_jobs WHERE status='paused'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(paused, 2005);
+
+    // 2. Mid-flight cancel aborts chunk 2 and locks idempotency so replay never resurrects.
+    let b = AudioFixture::new().await;
+    b.add_sections(2004).await;
+    let app = b.f.app.clone();
+    let cookie = b.c.clone();
+    let csrf = b.t.clone();
+    let _cancel_hook = crate::tts::queue::batches::test_hooks::install(
+        "mid-flight-cancel",
+        std::sync::Arc::new(move |ev| {
+            let app = app.clone();
+            let cookie = cookie.clone();
+            let csrf = csrf.clone();
+            Box::pin(async move {
+                if ev.chunk_index == 0 {
+                    let req = Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/v1/batches/{}/cancel", ev.batch_id))
+                        .header("cookie", &cookie)
+                        .header("x-csrf-token", &csrf)
+                        .header("origin", "https://localhost")
+                        .body(Body::empty())
+                        .unwrap();
+                    let resp = app.oneshot(req).await.unwrap();
+                    assert_eq!(resp.status(), StatusCode::OK);
+                }
+                crate::tts::queue::batches::test_hooks::HookAction::Continue
+            })
+        }),
+    );
+    let input = b.batch_input().await;
+    let (status, canceled) = b.batch(input.clone(), "mid-flight-cancel").await;
+    assert_eq!(status, StatusCode::CREATED, "{canceled}");
+    assert_eq!(canceled["queued"], 2000);
+    assert_eq!(b.count("tts_jobs").await, 2000);
+    let active: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM tts_jobs WHERE status IN ('queued','running','paused','retry_wait')",
+    )
+    .fetch_one(&b.f.pool)
+    .await
+    .unwrap();
+    assert_eq!(active, 0);
+    let (status, replay) = b.batch(input, "mid-flight-cancel").await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(replay, canceled);
+    assert_eq!(b.count("tts_jobs").await, 2000);
+
+    // 3. Post-crash cancel also records idempotency so a late client retry never resurrects.
+    let c = AudioFixture::new().await;
+    c.add_sections(2004).await;
+    let crashed_batch = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let record = crashed_batch.clone();
+    {
+        let _crash_hook = crate::tts::queue::batches::test_hooks::install(
+            "crash-then-cancel",
+            std::sync::Arc::new(move |ev| {
+                *record.lock().unwrap() = ev.batch_id.clone();
+                Box::pin(async { crate::tts::queue::batches::test_hooks::HookAction::AbortCrash })
+            }),
+        );
+        assert_eq!(
+            c.batch(c.batch_input().await, "crash-then-cancel").await.0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+    let batch_id = crashed_batch.lock().unwrap().clone();
+    assert_eq!(
+        c.call("POST", &format!("/batches/{batch_id}/cancel"), Value::Null)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let (status, replay) = c.batch(c.batch_input().await, "crash-then-cancel").await;
+    assert_eq!(status, StatusCode::CREATED, "{replay}");
+    assert_eq!(replay["batch_id"], batch_id);
+    assert_eq!(replay["queued"], 2000);
+    assert_eq!(c.count("tts_jobs").await, 2000);
+}
+
+#[tokio::test]
+async fn batch_auto_split_external_mutation_maintenance_and_chunked_retry() {
+    // 1. Trashing the book between tx1 and tx2 returns 404 and finalizes tx1 cleanly.
+    let a = AudioFixture::new().await;
+    a.add_sections(2004).await;
+    let pool = a.f.pool.clone();
+    let book_id = a.b.clone();
+    let _trash_hook = crate::tts::queue::batches::test_hooks::install(
+        "trash-mid-flight",
+        std::sync::Arc::new(move |ev| {
+            let pool = pool.clone();
+            let book_id = book_id.clone();
+            Box::pin(async move {
+                if ev.chunk_index == 0 {
+                    sqlx::query("UPDATE books SET trashed_at_ms=? WHERE id=?")
+                        .bind(crate::auth::now_ms())
+                        .bind(&book_id)
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                }
+                crate::tts::queue::batches::test_hooks::HookAction::Continue
+            })
+        }),
+    );
+    let (status, _) = a.batch(a.batch_input().await, "trash-mid-flight").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let state: String = sqlx::query_scalar("SELECT admission_state FROM tts_batches LIMIT 1")
+        .fetch_one(&a.f.pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "committed");
+
+    // 2. Maintenance protects fresh admitting batches (<24h) and settles crashed ones (>24h).
+    let b = AudioFixture::new().await;
+    let now = crate::auth::now_ms();
+    sqlx::query(
+        "INSERT INTO tts_batches(id,owner_id,book_id,label,created_at_ms,admission_state,idempotency_key,reserved_rank_end,updated_at_ms)
+         VALUES('fresh-admitting',?,?,'新拆批',?,'admitting','fresh-key',5000,?),
+               ('stale-admitting',?,?,'旧崩溃',1,'admitting','stale-key',9000,1)",
+    )
+    .bind(&b.u).bind(&b.b).bind(now).bind(now)
+    .bind(&b.u).bind(&b.b)
+    .execute(&b.f.pool)
+    .await
+    .unwrap();
+    let worker = crate::tts::worker::Worker::new(b.f.pool.clone(), b.f.files.clone());
+    worker.cleanup().await.unwrap();
+    let remaining: Vec<String> = sqlx::query_scalar("SELECT id FROM tts_batches ORDER BY id")
+        .fetch_all(&b.f.pool)
+        .await
+        .unwrap();
+    assert_eq!(remaining, vec!["fresh-admitting"]);
+
+    // 3. Batch retry over 2,000 failed jobs works in chunks and skips blocked/duplicate members.
+    let c = AudioFixture::new().await;
+    c.add_sections(2005).await;
+    let (status, created) = c.batch(c.batch_input().await, "chunked-retry-seed").await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let batch = created["batch_id"].as_str().unwrap();
+    let old_finished = crate::auth::now_ms() - 3 * 86_400_000;
+    sqlx::query(
+        "UPDATE tts_jobs SET status='failed',error_code='TTS_ERROR',error_message='失败',finished_at_ms=? WHERE batch_id=?",
+    )
+    .bind(old_finished)
+    .bind(batch)
+    .execute(&c.f.pool)
+    .await
+    .unwrap();
+    // Mark ordinal 0 as quality-blocked and ordinal 1 as having an active duplicate job.
+    let first_two: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id, section_id FROM tts_jobs WHERE batch_id=? ORDER BY batch_ordinal LIMIT 2",
+    )
+    .bind(batch)
+    .fetch_all(&c.f.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO tts_quality(job_id,stt_version,identity_hash,state,exhausted) VALUES(?,1,'h','missing',1)")
+        .bind(&first_two[0].0)
+        .execute(&c.f.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO tts_jobs(id,owner_id,kind,book_id,section_id,section_revision_id,provider_id,model_key,voice_key,options_json,status,queue_rank,created_at_ms,updated_at_ms) SELECT 'dup-active',owner_id,kind,book_id,section_id,section_revision_id,provider_id,model_key,voice_key,options_json,'queued',99999,1,1 FROM tts_jobs WHERE id=?")
+        .bind(&first_two[1].0)
+        .execute(&c.f.pool)
+        .await
+        .unwrap();
+    // Batch finished >24h ago so it's hidden from GET /queue until retry.
+    assert!(c.call("GET", "/queue", Value::Null).await.1["batches"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let (status, retried) = c
+        .call("POST", &format!("/batches/{batch}/retry"), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{retried}");
+    assert_eq!(retried["batches"][0]["id"], batch);
+    assert_eq!(retried["batches"][0]["active_count"], 2004);
+    assert_eq!(retried["batches"][0]["failed"], 2);
 }

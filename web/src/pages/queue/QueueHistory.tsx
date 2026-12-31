@@ -1,6 +1,6 @@
 import {Fragment, type ReactNode} from 'react';
 import type {useQueueHistory} from '../../features/queue/useQueueHistory';
-import {finishedTime, historyGroups, type Job} from '../../features/queue/data';
+import {batchMemberRetryable, finishedTime, historyGroups, type Job} from '../../features/queue/data';
 import {Banner} from '../../ui/Banner';
 import {BookCover} from '../../ui/BookCover';
 import {Button} from '../../ui/Button';
@@ -28,21 +28,39 @@ export function QueueHistoryPager({history, children}: {
   </>;
 }
 
-export function QueueHistory({items, reorder, busy, act}: {
+export function QueueHistory({items, reorder, busy, act, batchRetry}: {
   items: Job[];
   reorder: ReturnTypeOfReorder;
   busy: boolean;
   act: (job: Job, action: 'pause'|'resume'|'cancel'|'retry'|'retry_full') => void;
+  batchRetry?: (batchId: string) => Promise<void>;
 }) {
   return <div className="queue-history">
-    {historyGroups(items).map(({first: job, count, last, chapters}) =>
-      <section className="queue-history-group" key={job.id}>
+    {historyGroups(items).map(({first: job, count, last, chapters}) => {
+      const groupJobs = chapters.flat();
+      const batchIds = batchRetry
+        ? [...new Set(groupJobs.map(j => j.batch_id).filter((id): id is string => !!id))]
+        : [];
+      return <section className="queue-history-group" key={job.id}>
         <header>
           <BookCover title={job.book_title ?? ''} src={job.book_cover_url ?? undefined} variant="shelf"/>
           <span className="t">
             <a className="book" href={bookLink(job)} title={job.book_title ?? undefined}>{job.book_title}</a>
             <small>{count} 节 · 最近 {finishedTime(last)}</small>
           </span>
+          {batchRetry && batchIds.map((batchId, index) => {
+            const members = groupJobs.filter(j => j.batch_id === batchId);
+            const retryable = members.some(batchMemberRetryable);
+            return <Button
+              key={batchId}
+              className="p0-small"
+              disabled={busy || !retryable}
+              title={busy ? '正在处理，请稍候' : !retryable ? '当前失败任务需先清理或逐节处理' : '统一重试该批次内全部可重试的失败任务'}
+              onClick={() => void batchRetry(batchId).catch(() => {})}
+            >
+              {batchIds.length > 1 ? `重试批次 ${index + 1} 失败` : '重试本批失败'}
+            </Button>;
+          })}
           <a className="ts-button p0-small" href={bookLink(job)}>打开书页</a>
         </header>
         <div className="queue-history-chapters">
@@ -53,7 +71,7 @@ export function QueueHistory({items, reorder, busy, act}: {
             </ul>
           </Fragment>)}
         </div>
-      </section>
-    )}
+      </section>;
+    })}
   </div>;
 }

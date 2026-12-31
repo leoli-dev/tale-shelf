@@ -46,7 +46,7 @@ export function BatchGroup({
   busy: boolean;
   health?: string;
   queuePaused?: boolean;
-  act: (action: Exclude<Action, "retry" | "retry_full">) => Promise<void>;
+  act: (action: Exclude<Action, "retry_full">) => Promise<void>;
   jobAct: (job: Job, action: Action) => void;
 }) {
   const player = usePlayer(),
@@ -92,6 +92,12 @@ export function BatchGroup({
     paused = b.status === "paused",
     blocked = paused && held === b.active_count,
     partial = paused && held > 0 && !blocked,
+    retryableFailed = jobs.filter(
+      (j) =>
+        j.status === "failed" &&
+        !qualityBlocked(j) &&
+        (!isFactoryJob(j) || (!j.needs_disposal && j.phase !== "ready")),
+    ).length,
     remaining = b.remaining_chars,
     eta = b.eta_seconds,
     first = jobs[0];
@@ -190,6 +196,22 @@ export function BatchGroup({
           </small>
         </span>
         <span className="ops">
+          {failed > 0 && !canceling && (
+            <Button
+              className="p0-small"
+              disabled={busy || retryableFailed === 0}
+              title={
+                busy
+                  ? "正在处理，请稍候"
+                  : retryableFailed === 0
+                    ? "当前失败任务需先清理或逐节处理"
+                    : `统一重试本批内可重试的 ${retryableFailed} 节失败任务`
+              }
+              onClick={() => void act("retry").catch(() => {})}
+            >
+              重试失败
+            </Button>
+          )}
           {!ended && !canceling && (
             <>
               <Button

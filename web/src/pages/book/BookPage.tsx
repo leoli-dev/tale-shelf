@@ -347,7 +347,8 @@ export function BookPage({api,headerActions,params,onNotFound,bookPreview}:Pick<
    onQueued={result=>{
     setBatchScope(null);setSelecting(false);setSelected(new Set());
     const detail=exclusions(result);
-    setBatchNotice('已为 '+result.queued+' 节加入生成队列。'+detail+(detail?'。':''));
+    const split=result.chunks&&result.chunks>1?`（已分 ${result.chunks} 批写入）`:'';
+    setBatchNotice('已为 '+result.queued+' 节加入生成队列'+split+'。'+detail+(detail?'。':''));
     restoreBatchFocus.current=true;
     void queue.refresh();void load();
    }}/>

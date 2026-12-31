@@ -252,17 +252,31 @@ export function installBatchResult(view:QueueView,committed:QueueView,id:string,
  for(const job of queueJobs(committed).values())if(job.batch_id===id)next=installJobCommand(next,job,newerRead);
  return next;
 }
-export function batchCommandMessage(view:QueueView,id:string,action:'pause'|'resume'|'cancel'){
+export type BatchAction='pause'|'resume'|'cancel'|'retry';
+export function batchMemberRetryable(job:Job){
+ if(job.status!=='failed')return false;
+ if(job.quality&&(job.quality.state==='review'||job.quality.exhausted||job.quality.needs_reauthorization||job.quality.state==='invalidated'))return false;
+ if(isFactoryJob(job))return !job.needs_disposal&&job.phase!=='ready';
+ return true;
+}
+export function batchCommandMessage(view:QueueView,id:string,action:BatchAction){
  const batch=view.batches.find(b=>b.id===id),changed='这一批的状态已更新，请查看当前任务。';
+ if(action==='retry'){
+  if(!batch)return {text:'已提交本批失败重试，没有可直接重新排队的失败任务。',pending:false,warn:true};
+  if(batch.active_count>0&&batch.failed>0)return {text:`已重试可重试的失败任务，仍有 ${batch.failed} 节需单独处理或清理。`,pending:false};
+  if(batch.active_count>0)return {text:'已重新加入生成队列，等待处理。',pending:false};
+  if(batch.failed>0)return {text:`没有可直接整批重试的失败任务，仍有 ${batch.failed} 节需单独处理或清理。`,pending:false,warn:true};
+  return {text:changed,pending:false};
+ }
  if(!batch)return {text:changed,pending:false};
  if(!batch.active_count)return {text:batch.status==='completed'?'这一批已完成。':batch.status==='ended'?'这一批已结束。':'这一批已取消。',pending:false};
  if(batch.status==='canceling')return {text:'正在取消这一批，当前步骤结束后停止。',pending:true};
  return {text:action==='pause'&&batch.status==='paused'?'这一批已暂停，当前步骤结束后停下。':action==='resume'&&['running','queued'].includes(batch.status)?'这一批已继续。':changed,pending:false};
 }
 
-export type BatchCommandNotice={text:string;pending:boolean;warn?:boolean;action?:'pause'|'resume'|'cancel';afterRead?:number};
-export function batchAcknowledgement(action:'pause'|'resume'|'cancel',afterRead:number):BatchCommandNotice{
- return {text:'已提交'+({pause:'暂停',resume:'继续',cancel:'取消'}[action])+'请求，正在读取当前状态。',pending:true,action,afterRead};
+export type BatchCommandNotice={text:string;pending:boolean;warn?:boolean;action?:BatchAction;afterRead?:number};
+export function batchAcknowledgement(action:BatchAction,afterRead:number):BatchCommandNotice{
+ return {text:'已提交'+({pause:'暂停',resume:'继续',cancel:'取消',retry:'重试失败'}[action])+'请求，正在读取当前状态。',pending:true,action,afterRead};
 }
 export function reconcileBatchNotice(view:QueueView,id:string,notice:BatchCommandNotice,readVersion:number):BatchCommandNotice{
  if(!notice.action||readVersion<=(notice.afterRead??readVersion))return notice;

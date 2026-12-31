@@ -390,6 +390,32 @@ pub(crate) async fn admit_prepared(
     readings: Vec<Reading>,
     breaks: Vec<Break>,
 ) -> Result<String, ApiError> {
+    admit_prepared_at(
+        c,
+        prepared,
+        owner,
+        section_id,
+        revision_id,
+        readings,
+        breaks,
+        None,
+        "queued",
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn admit_prepared_at(
+    c: &mut SqliteConnection,
+    prepared: &Prepared,
+    owner: &str,
+    section_id: &str,
+    revision_id: Option<&str>,
+    readings: Vec<Reading>,
+    breaks: Vec<Break>,
+    rank: Option<i64>,
+    initial_status: &str,
+) -> Result<String, ApiError> {
     let s = sqlx::query(
         "SELECT b.id AS book_id,r.text,r.id AS revision_id FROM sections s
         JOIN chapters c ON c.id=s.chapter_id JOIN books b ON b.id=c.book_id
@@ -430,18 +456,37 @@ pub(crate) async fn admit_prepared(
     })?;
     let config_sha = input.config_hash();
     ensure_generation_admissible(c, owner, &identity, None).await?;
+    let rank = match rank {
+        Some(rank) => rank,
+        None => super::next_queue_rank(c).await?,
+    };
     let id = Uuid::new_v4().to_string();
     let now = now_ms();
-    sqlx::query("INSERT INTO tts_jobs(id,owner_id,kind,book_id,section_id,section_revision_id,
+    sqlx::query(
+        "INSERT INTO tts_jobs(id,owner_id,kind,book_id,section_id,section_revision_id,
         provider_id,model_key,voice_key,options_json,status,queue_rank,created_at_ms,updated_at_ms,
         reference_voice_id,reference_voice_name,reference_version,chars_total)
-        VALUES(?,?,'section',?,?,?,?,?,'',?,'queued',(SELECT coalesce(max(queue_rank),0)+1 FROM tts_jobs),?,?,?,?,?,?)")
-        .bind(&id).bind(owner).bind(s.get::<&str,_>("book_id")).bind(section_id).bind(&revision)
-        .bind(&prepared.provider_id).bind(&prepared.model_key).bind(&prepared.options_json)
-        .bind(now).bind(now)
-        .bind(&prepared.reference_id).bind(&prepared.reference_name)
-        .bind(prepared.reference_version).bind(input.source_chars() as i64)
-        .execute(&mut *c).await.map_err(internal)?;
+        VALUES(?,?,'section',?,?,?,?,?,'',?,?,?,?,?,?,?,?,?)",
+    )
+    .bind(&id)
+    .bind(owner)
+    .bind(s.get::<&str, _>("book_id"))
+    .bind(section_id)
+    .bind(&revision)
+    .bind(&prepared.provider_id)
+    .bind(&prepared.model_key)
+    .bind(&prepared.options_json)
+    .bind(initial_status)
+    .bind(rank)
+    .bind(now)
+    .bind(now)
+    .bind(&prepared.reference_id)
+    .bind(&prepared.reference_name)
+    .bind(prepared.reference_version)
+    .bind(input.source_chars() as i64)
+    .execute(&mut *c)
+    .await
+    .map_err(internal)?;
     sqlx::query("INSERT INTO tts_factory_jobs(job_id,owner_id,revision_id,provider_id,provider_version,
         model_id,model_key,reference_id,reference_version,reference_hash,origin,ca_sha256,
         text_sha256,config_sha256,options,readings,breaks) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
@@ -575,12 +620,139 @@ pub(crate) async fn rebuild(c: &mut SqliteConnection, f: &SqliteRow) -> Result<R
     })
 }
 
+pub(super) type WavVerificationCache =
+    std::collections::HashMap<(String, String), Result<(), Fault>>;
+
+async fn verify_recording(
+    recording: &Recording,
+    files: Option<&Files>,
+    cache: Option<&mut WavVerificationCache>,
+) -> Result<(), ApiError> {
+    let Some(files) = files else {
+        return Ok(());
+    };
+    let outcome = if let Some(cache) = cache {
+        let key = recording.cache_key();
+        if let Some(cached) = cache.get(&key) {
+            *cached
+        } else {
+            let loaded = recording.load(files).await.map(|_| ());
+            cache.insert(key, loaded);
+            loaded
+        }
+    } else {
+        recording.load(files).await.map(|_| ())
+    };
+    outcome.map_err(|fault| match fault {
+        Fault::Missing => internal("reference recording unavailable"),
+        Fault::Damaged => invalid(),
+    })
+}
+
+pub(super) async fn retry_for_batch(
+    c: &mut SqliteConnection,
+    row: &SqliteRow,
+    files: &Files,
+    wav_cache: &mut WavVerificationCache,
+) -> Result<bool, ApiError> {
+    let id: &str = row.get("id");
+    let attempt = sqlx::query(
+        "SELECT a.attempt_no, a.phase, a.task_id, a.retry_of, a.reuse_until_ms
+         FROM tts_factory_attempts a
+         JOIN tts_factory_authorized f USING(job_id)
+         WHERE a.job_id=? AND a.current=1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *c)
+    .await
+    .map_err(internal)?;
+    let Some(attempt) = attempt else {
+        return Ok(false);
+    };
+    let phase: &str = attempt.get("phase");
+    if phase == "ready" {
+        return Ok(false);
+    }
+    let attempt_no: i64 = attempt.get("attempt_no");
+    let now = now_ms();
+    let can_reuse = match phase {
+        "reusable" => attempt
+            .get::<Option<i64>, _>("reuse_until_ms")
+            .is_some_and(|t| t > now),
+        "rejected" => {
+            if let Some(parent) = attempt.get::<Option<&str>, _>("retry_of") {
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM tts_factory_attempts
+                     WHERE job_id=? AND task_id=? AND phase='reusable' AND reuse_until_ms>?)",
+                )
+                .bind(id)
+                .bind(parent)
+                .bind(now)
+                .fetch_one(&mut *c)
+                .await
+                .map_err(internal)?
+            } else {
+                false
+            }
+        }
+        _ => false,
+    };
+    if can_reuse {
+        match control_inner(
+            c,
+            row,
+            "retry",
+            ControlSource::FactoryAttempt(attempt_no),
+            Some(files),
+            Some(wav_cache),
+        )
+        .await
+        {
+            Ok(()) => return Ok(true),
+            Err(err) if err.code() == "JOB_EXISTS" => return Ok(false),
+            Err(err) if err.status().is_server_error() => return Err(err),
+            Err(_) => {}
+        }
+    }
+    if matches!(
+        phase,
+        "retired" | "conflict" | "rejected" | "reusable" | "restored"
+    ) {
+        match control_inner(
+            c,
+            row,
+            "retry_full",
+            ControlSource::OwnerJob,
+            Some(files),
+            Some(wav_cache),
+        )
+        .await
+        {
+            Ok(()) => return Ok(true),
+            Err(err) if err.status().is_server_error() => return Err(err),
+            Err(_) => return Ok(false),
+        }
+    }
+    Ok(false)
+}
+
 pub(super) async fn control(
     c: &mut SqliteConnection,
     row: &SqliteRow,
     action: &str,
     source: ControlSource,
     files: Option<&Files>,
+) -> Result<(), ApiError> {
+    control_inner(c, row, action, source, files, None).await
+}
+
+async fn control_inner(
+    c: &mut SqliteConnection,
+    row: &SqliteRow,
+    action: &str,
+    source: ControlSource,
+    files: Option<&Files>,
+    wav_cache: Option<&mut WavVerificationCache>,
 ) -> Result<(), ApiError> {
     let id: &str = row.get("id");
     if let ControlSource::FactoryAttempt(number) = source {
@@ -672,16 +844,7 @@ pub(super) async fn control(
             .map_err(internal)?
             .ok_or_else(invalid)?;
             let rebuilt = rebuild(c, &candidate).await?;
-            if let Some(files) = files {
-                rebuilt
-                    .reference
-                    .load(files)
-                    .await
-                    .map_err(|fault| match fault {
-                        Fault::Missing => internal("reference recording unavailable"),
-                        Fault::Damaged => invalid(),
-                    })?;
-            }
+            verify_recording(&rebuilt.reference, files, wav_cache).await?;
             let own = sqlx::query(
                 "SELECT j.id,f.revision_id,f.provider_id,f.model_id,f.model_key,f.reference_id,
                         f.reference_version,f.reference_hash,f.options,f.readings,f.breaks
@@ -759,16 +922,7 @@ pub(super) async fn control(
                 // Validate the proposed upload before moving the current
                 // attempt. Adding retry_of can exceed the config part limit.
                 let rebuilt = rebuild(c, &candidate).await?;
-                if let Some(files) = files {
-                    rebuilt
-                        .reference
-                        .load(files)
-                        .await
-                        .map_err(|fault| match fault {
-                            Fault::Missing => internal("reference recording unavailable"),
-                            Fault::Damaged => invalid(),
-                        })?;
-                }
+                verify_recording(&rebuilt.reference, files, wav_cache).await?;
                 if candidate.get::<i64, _>("reuse_until_ms") <= now_ms() {
                     return Err(invalid());
                 }

@@ -180,3 +180,22 @@ test('factory jobs report real phase percent and round without fake chunks',asyn
  assert.match(jobPresentation(synthesizing).sub,/第 2 轮/);
  assert.equal(jobPresentation({...updated,status:'failed',needs_disposal:true}).title,'生成失败');
 });
+
+test('batch retry notices and retryable member eligibility handle mixed failure states',async()=>{
+ const {batchAcknowledgement,batchCommandMessage,batchMemberRetryable,reconcileBatchNotice}=await import('../src/features/queue/data.ts');
+ assert.equal(batchMemberRetryable({status:'failed',quality:null}),true);
+ assert.equal(batchMemberRetryable({status:'completed',quality:null}),false);
+ assert.equal(batchMemberRetryable({status:'failed',quality:{state:'review',exhausted:false,needs_reauthorization:false}}),false);
+ assert.equal(batchMemberRetryable({status:'failed',attempt_no:1,phase:'reusable',needs_disposal:false}),true);
+ assert.equal(batchMemberRetryable({status:'failed',attempt_no:1,phase:'retired',needs_disposal:false}),true);
+ assert.equal(batchMemberRetryable({status:'failed',attempt_no:1,phase:'ready',needs_disposal:true}),false);
+ const ack=batchAcknowledgement('retry',10);
+ assert.match(ack.text,/重试失败/);
+ const partial=reconcileBatchNotice({batches:[{id:'b',active_count:5,failed:2,status:'queued'}]},'b',ack,11);
+ assert.match(partial.text,/仍有 2 节/);
+ const allRetried=batchCommandMessage({batches:[{id:'b',active_count:7,failed:0,status:'queued'}]},'b','retry');
+ assert.match(allRetried.text,/已重新加入生成队列/);
+ const noneRetried=batchCommandMessage({batches:[{id:'b',active_count:0,failed:2,status:'ended'}]},'b','retry');
+ assert.equal(noneRetried.warn,true);
+ assert.match(noneRetried.text,/仍有 2 节/);
+});

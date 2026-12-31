@@ -57,7 +57,7 @@
 
 ## 批量与去重
 
-`POST /books/{id}/generate-batch/preview` 与 `POST /books/{id}/generate-batch` 支持相同模型、录音和选项，不传逐节读音和停顿。每一节独立检查。被拒绝时返回该节的 `section_id`、`revision_id` 和问题范围。批量控制使用 `/batches/{id}/{action}`，失败成员逐个重试。
+`POST /books/{id}/generate-batch/preview` 与 `POST /books/{id}/generate-batch` 支持相同模型、录音和选项，不传逐节读音和停顿。每一节独立检查。被拒绝时返回该节的 `section_id`、`revision_id` 和问题范围，且不会写入部分任务。超过 2,000 节的整书或大范围批量一次提交即可，后端自动分事务切片（每事务最多新增 2,000 个任务）并归入同一个逻辑批次。批量控制使用 `/batches/{id}/{pause|resume|cancel|retry}`；其中 `/batches/{id}/retry` 统一重试本批内可重试的失败成员，优先按未过期可复用轮次复用重试，复用失效或首轮被拒时自动回退为完全重试，自动跳过待清理（`needs_disposal`）或已有活动任务的成员。
 
 单节提交、批量预览、批量提交和重试都比较完整的生成条件。包括正文版本、所有者、来源、模型、冻结的参考声音绑定、规范化的选项及按位置排序的读音和停顿。对象键序、等值数字的写法、显式默认值与省略后解析的同值不会产生新身份。请求尝试编号不参与。带规则的单节任务不会阻挡不带规则的批量任务。
 

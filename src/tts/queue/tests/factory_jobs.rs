@@ -486,7 +486,7 @@ async fn batch_controls_and_same_target_rotation_preserve_one_attempt() {
     let id = t.add().await;
     let next = t.add().await;
     t.sql(
-        "INSERT INTO tts_batches SELECT 'unit',owner_id,book_id,'测试',1 FROM tts_jobs LIMIT 1;
+        "INSERT INTO tts_batches(id,owner_id,book_id,label,created_at_ms) SELECT 'unit',owner_id,book_id,'测试',1 FROM tts_jobs LIMIT 1;
            UPDATE tts_jobs SET batch_id='unit',batch_ordinal=queue_rank",
     )
     .await;
@@ -597,7 +597,7 @@ async fn paused_settled_failure_resumes_locally_without_blocking_batch_after_rot
     let a = t.add().await;
     let b = t.add().await;
     t.sql(
-        "INSERT INTO tts_batches SELECT 'unit',owner_id,book_id,'测试',1 FROM tts_jobs LIMIT 1;
+        "INSERT INTO tts_batches(id,owner_id,book_id,label,created_at_ms) SELECT 'unit',owner_id,book_id,'测试',1 FROM tts_jobs LIMIT 1;
            UPDATE tts_jobs SET batch_id='unit',batch_ordinal=queue_rank",
     )
     .await;

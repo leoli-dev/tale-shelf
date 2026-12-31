@@ -82,7 +82,9 @@ impl Fixture {
             .filter(|s| !s.ends_with('='))
             .collect::<Vec<_>>()
             .join("; ");
-        let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+        let bytes = to_bytes(response.into_body(), 16 * 1024 * 1024)
+            .await
+            .unwrap();
         let body = if bytes.is_empty() {
             Value::Null
         } else {

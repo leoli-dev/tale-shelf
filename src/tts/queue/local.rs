@@ -47,11 +47,12 @@ pub(super) async fn start(
     quality::grant(&mut tx, v).await?;
     let now = crate::auth::now_ms();
     let id = uuid::Uuid::new_v4().to_string();
+    let rank = next_queue_rank(&mut tx).await?;
     let n=sqlx::query("INSERT INTO tts_jobs(id,owner_id,kind,book_id,section_id,section_revision_id,provider_id,model_key,voice_key,options_json,status,queue_rank,created_at_ms,updated_at_ms,preset_id,preset_name,reference_voice_id,reference_voice_name,reference_version,reference_hash,check_source,chars_total,chars_done,planner_json,studio_policy)
- SELECT ?1,?2,'section',a.book_id,a.section_id,a.section_revision_id,a.provider_id,a.model_key,a.voice_key,a.options_json,'queued',(SELECT coalesce(max(queue_rank),0)+1 FROM tts_jobs),?3,?3,a.preset_id,a.preset_name,a.reference_voice_id,a.reference_voice_name,json_extract(a.synthesis_identity,'$.reference_version'),json_extract(a.synthesis_identity,'$.reference_hash'),a.id,r.char_count,r.char_count,a.planner_json,coalesce(json_extract(a.synthesis_identity,'$.studio_policy'),0)
+ SELECT ?1,?2,'section',a.book_id,a.section_id,a.section_revision_id,a.provider_id,a.model_key,a.voice_key,a.options_json,'queued',?5,?3,?3,a.preset_id,a.preset_name,a.reference_voice_id,a.reference_voice_name,json_extract(a.synthesis_identity,'$.reference_version'),json_extract(a.synthesis_identity,'$.reference_hash'),a.id,r.char_count,r.char_count,a.planner_json,coalesce(json_extract(a.synthesis_identity,'$.studio_policy'),0)
  FROM audio_renditions a JOIN section_revisions r ON r.id=a.section_revision_id AND r.section_id=a.section_id
  WHERE a.id=?4 AND NOT EXISTS(SELECT 1 FROM tts_jobs t JOIN audio_renditions sibling ON sibling.id=t.check_source WHERE coalesce(sibling.repair_root,sibling.id)=coalesce(a.repair_root,a.id) AND t.status IN ('queued','running','paused','retry_wait'))")
- .bind(&id).bind(&u).bind(now).bind(&source).execute(&mut *tx).await.map_err(internal)?.rows_affected();
+ .bind(&id).bind(&u).bind(now).bind(&source).bind(rank).execute(&mut *tx).await.map_err(internal)?.rows_affected();
     if n != 1 {
         return Err(invalid());
     }

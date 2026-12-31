@@ -9,7 +9,7 @@ import { Button } from "../../ui/Button";
 import { Banner } from "../../ui/Banner";
 import {VoiceSource,useVoiceSource,versionHeader,type Selection} from './VoiceSource';
 import {uncertainWrite} from './preset-selection';
-import {batchPreview,batchSubmitted} from "./batch-data";
+import {batchChunkCount,batchPreview,batchSubmitted} from "./batch-data";
 import { json, message, text as textView, type Api } from "../library/data";
 import "./GenerateSheet.css";
 import "./BatchGenerateSheet.css";
@@ -177,7 +177,7 @@ export function BatchGenerateSheet({
     &&(!diagnostic.revision_id||diagnosticText.revisionId===diagnostic.revision_id)
     ? diagnosticText.text
     : null;
-  const disabled=busy||(!attempt&&(auto.invalid||!preview||!!previewError||previewFor!==signature||preview.will_queue===0||preview.will_queue>2000||!payload||(factory&&!optionsValid)));
+  const disabled=busy||(!attempt&&(auto.invalid||!preview||!!previewError||previewFor!==signature||preview.will_queue===0||!payload||(factory&&!optionsValid)));
   return (
     <DemoGenerations>
       <Sheet
@@ -312,9 +312,7 @@ export function BatchGenerateSheet({
                     ? "请先修正模型参数"
                   : preview?.will_queue === 0
                   ? "没有需要排队的节"
-                  : preview && preview.will_queue > 2000
-                    ? "一次最多 2,000 节"
-                    : "先完成统计"
+                  : "先完成统计"
                 : undefined
             }
             onClick={() => void submit()}
@@ -322,7 +320,7 @@ export function BatchGenerateSheet({
             {busy ? "正在加入生成队列…" : attempt?"重试确认入队":auto.active?"加入智能优化队列":"加入生成队列"}
           </Button>
           {attempt&&!busy&&<Button onClick={()=>{setAttempt(null);quality.reset();auto.reset();setError("");setNeedsRefresh(false);key.current={body:"",key:""};setPreviewRetry(n=>n+1);}}>重新选择</Button>}
-          <p>排队后可以在「生成队列」里整批暂停或取消。</p>
+          <p>排队后可以在「生成队列」里整批暂停、继续、取消或重试失败。</p>
         </div>
       </Sheet>
     </DemoGenerations>
@@ -360,12 +358,7 @@ function BatchSummary({
     warn = true;
   } else if (p) {
     detail = exclusions(p);
-    if (p.will_queue > 2000) {
-      main = "一次最多 2,000 节，这次有 " + p.will_queue + " 节";
-      sub = "请改为按章生成，或少选一些节。";
-      detail = "";
-      warn = true;
-    } else if (!p.will_queue) {
+    if (!p.will_queue) {
       warn = true;
       if (!p.already_queued && !p.skipped) {
         main = "这个范围还没有节，没有需要排队的节";
@@ -386,10 +379,13 @@ function BatchSummary({
           " 节再生成一版。";
       }
     } else {
+      const chunks = batchChunkCount(p.will_queue);
       main =
         "将为 " +
         p.will_queue +
-        " 节排队，共" +
+        " 节排队" +
+        (chunks > 1 ? "（自动分 " + chunks + " 批写入，每批最多 2,000 节）" : "") +
+        "，共" +
         batchChars(p.total_chars, true);
       sub =
         p.eta_seconds === null

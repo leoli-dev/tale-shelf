@@ -88,9 +88,11 @@ impl ApiError {
     pub(crate) fn invalid_origin(id: RequestId) -> Self {
         Self::new(StatusCode::FORBIDDEN, "ORIGIN_INVALID", "请求来源无效", id)
     }
-}
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
+    pub(crate) fn into_status_body(self) -> (StatusCode, String) {
+        let status = self.status;
+        (status, self.body_value().to_string())
+    }
+    fn body_value(self) -> serde_json::Value {
         let mut value = serde_json::json!({"error":{"code":self.code,"message":self.message}});
         if let Some(job) = self.job_id {
             value["error"]["job_id"] = serde_json::json!(job);
@@ -112,6 +114,12 @@ impl IntoResponse for ApiError {
                 value["error"]["diagnostic"] = diagnostic;
             }
         }
-        (self.status, Json(value)).into_response()
+        value
+    }
+}
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let status = self.status;
+        (status, Json(self.body_value())).into_response()
     }
 }

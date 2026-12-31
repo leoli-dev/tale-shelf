@@ -141,6 +141,7 @@
     "pause_batch": "暂停批次",
     "resume_batch": "继续批次",
     "cancel_batch": "取消批次",
+    "retry_batch": "重试批次中的失败任务",
     "jobHistory": "查询任务历史",
     "jobFilters": "获取任务筛选条件",
     "get_section_audio": "列出本节录音",

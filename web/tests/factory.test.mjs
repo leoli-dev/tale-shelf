@@ -693,6 +693,93 @@ test('Factory batch preview tracks changed options and submits only after a fres
  assert.equal(calls.some(c=>c.path==='/speech-workflow'),false);
 });
 
+test('Factory batch allows over 2000 sections with auto-split notice and submits once',async t=>{
+ const calls=[];
+ let queuedResult=null;
+ const state={model:factoryModel(),voice:refVoice(),defaults:null};
+ const api={async request(path,options={}){
+  calls.push({path,method:options.method??'GET',body:options.body,headers:options.headers});
+  if(path==='/books/{id}/tts-defaults')return state.defaults;
+  if(path==='/tts/presets')return {items:[]};
+  if(path==='/tts/clone-models')return {items:[state.model]};
+  if(path==='/reference-voices')return {items:[state.voice]};
+  if(path==='/speech-workflow')return disabledFlow;
+  if(path==='/jobs/quality-policy')return {version:1,recipient:null};
+  if(path.endsWith('/generate-batch/preview'))return {will_queue:2163,skipped:0,already_queued:0,total_chars:4326000,eta_seconds:7200};
+  if(path.endsWith('/generate-batch'))return {batch_id:'batch-2163',queued:2163,skipped:0,already_queued:0,chunks:2};
+  throw Error('unexpected '+path);
+ }};
+ const book={id:'b1',title:'整本大书',version:1,chapters:[{id:'c1',title:'章',version:1,sections:[{id:'s1',title:'节',version:1,char_count:2000}]}]};
+ let tree;
+ await act(async()=>{tree=create(h(DemoProvider,{pauseMain:noop},h(BatchGenerateSheet,{api,book,initialScope:{kind:'book'},selectedIds:[],onReselect:noop,onClose:noop,onQueued:r=>{queuedResult=r;}})));});
+ t.after(async()=>{await act(async()=>tree.unmount());});
+ await selectFactoryVoice(tree,state.model,state.voice);
+ await act(async()=>{await new Promise(r=>setTimeout(r,360));});await settle();
+ const summary=textOf(tree.toJSON());
+ assert.match(summary,/将为 2163 节排队（自动分 2 批写入，每批最多 2,000 节）/);
+ assert.doesNotMatch(summary,/一次最多 2,000 节，这次有/);
+ const submitButton=buttonByText(tree.root,'加入生成队列');
+ assert.ok(submitButton);
+ assert.equal(submitButton.props.disabled,false);
+ await act(async()=>submitButton.props.onClick());await settle();
+ assert.deepEqual(queuedResult,{batch_id:'batch-2163',queued:2163,skipped:0,already_queued:0,chunks:2});
+ assert.equal(calls.filter(c=>c.path.endsWith('/generate-batch')).length,1);
+});
+
+test('Ended BatchGroup and failed QueueHistory expose whole-batch retry controls',async()=>{
+ const {BatchGroup}=await import('../src/pages/queue/BatchGroup.tsx');
+ const {QueueHistory}=await import('../src/pages/queue/QueueHistory.tsx');
+ const {PlayerProvider}=await import('../src/features/player/PlayerProvider.tsx');
+ const {PreferencesProvider}=await import('../src/features/reading/PreferencesProvider.tsx');
+ const prevDocEl=globalThis.document.documentElement;
+ const prevQS=globalThis.document.querySelector;
+ const prevWin=globalThis.window;
+ globalThis.document.documentElement={dataset:{}};
+ globalThis.document.querySelector=()=>null;
+ globalThis.window={addEventListener:noop,removeEventListener:noop,dispatchEvent:noop,matchMedia:()=>({matches:false,addEventListener:noop,removeEventListener:noop})};
+ try{
+  const fakeApi={request:async()=>null,requestWithMeta:async()=>({body:{theme:'light',font_size:18,line_height:1.8,content_width:'medium',playback_rate:1,sleep_timer_minutes:null},etag:'"1"',status:200,headers:new Headers()})};
+  const mockAudio=()=>({addEventListener:noop,removeEventListener:noop,pause:noop,load:noop,play:async()=>{},currentTime:0,playbackRate:1,duration:0,paused:true,readyState:0,src:'',dataset:{},removeAttribute:noop,getAttribute:()=>null});
+  const renderOpts={createNodeMock:el=>el.type==='audio'?mockAudio():null};
+  const wrap=node=>h(PreferencesProvider,{api:fakeApi,actor:'u1'},h(PlayerProvider,{api:fakeApi},node));
+  const failedReusable={id:'j1',kind:'section',status:'failed',control:null,batch_id:'b1',book_id:'bk1',book_title:'测试书',book_cover_url:null,chapter_id:'ch1',chapter_title:'第一章',section_id:'s1',section_title:'第一节',revision_number:1,provider_id:'p1',provider_label:'Speech Factory',model_display_name:'Qwen3-TTS',voice_display_name:'我的声音',preset_id:null,preset_name:null,options:{speed:1},chunks_total:0,chunks_done:0,chars_total:4,chars_done:0,attempts:1,priority:0,position:null,eta_seconds:null,result_rendition_id:null,duration_ms:null,error_code:'FACTORY_QUALITY',error_message:'失败',next_attempt_at_ms:null,started_at_ms:1,finished_at_ms:100,created_at_ms:1,updated_at_ms:100,section_position:0,chapter_position:0,attempt_no:1,phase:'reusable',percent:90,needs_disposal:false,holds_slot:false,unconfirmed:false,reuse_until_ms:Date.now()+3600000,failure_preview:null,quality_verdict:null,quality_summary:null,warning_count:null};
+  const failedOversize={...failedReusable,id:'j2',section_id:'s2',section_title:'第二节',phase:'ready',needs_disposal:true,reuse_until_ms:null,error_code:'FACTORY_OVERSIZE'};
+  const endedBatch={id:'b1',label:'《测试书》全书 · 2 节',created_at_ms:1,job_ids:['j1','j2'],total:2,completed:0,failed:2,canceled:0,active_count:0,remaining_chars:0,status:'ended',finished_at_ms:100,eta_seconds:null,chars_per_second:null};
+  const batchActions=[];
+  let groupTree;
+  await act(async()=>{groupTree=create(wrap(h(BatchGroup,{batch:endedBatch,jobs:[failedReusable,failedOversize],busy:false,act:async a=>{batchActions.push(a);},jobAct:noop})),renderOpts);});
+  const retryBtn=buttonByText(groupTree.root,'重试失败');
+  assert.ok(retryBtn);
+  assert.equal(retryBtn.props.disabled,false);
+  assert.equal(buttonByText(groupTree.root,'取消本批'),undefined);
+  await act(async()=>retryBtn.props.onClick());
+  assert.deepEqual(batchActions,['retry']);
+  await act(async()=>groupTree.unmount());
+
+  let oversizeTree;
+  await act(async()=>{oversizeTree=create(wrap(h(BatchGroup,{batch:{...endedBatch,job_ids:['j2'],total:1,failed:1},jobs:[failedOversize],busy:false,act:async()=>{},jobAct:noop})),renderOpts);});
+  const disabledRetry=buttonByText(oversizeTree.root,'重试失败');
+  assert.ok(disabledRetry);
+  assert.equal(disabledRetry.props.disabled,true);
+  assert.match(disabledRetry.props.title,/需先清理或逐节处理/);
+  await act(async()=>oversizeTree.unmount());
+
+  const historyRetries=[];
+  let historyTree;
+  await act(async()=>{historyTree=create(wrap(h(QueueHistory,{items:[failedReusable,failedOversize],reorder:{active:null,announcement:'',preview:null,pick:noop,move:noop,drop:noop,cancel:noop},busy:false,act:noop,batchRetry:async id=>{historyRetries.push(id);}})),renderOpts);});
+  const histBtn=buttonByText(historyTree.root,'重试本批失败');
+  assert.ok(histBtn);
+  assert.equal(histBtn.props.disabled,false);
+  await act(async()=>histBtn.props.onClick());
+  assert.deepEqual(historyRetries,['b1']);
+  await act(async()=>historyTree.unmount());
+ }finally{
+  globalThis.document.documentElement=prevDocEl;
+  if(prevQS===undefined)delete globalThis.document.querySelector;else globalThis.document.querySelector=prevQS;
+  if(prevWin===undefined)delete globalThis.window;else globalThis.window=prevWin;
+ }
+});
+
 test('Add provider sheet configures Factory address, CA policy and secret without chunk fields',async t=>{
  const calls=[];
  const previousWindow=globalThis.window;
