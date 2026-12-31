@@ -1510,6 +1510,116 @@ mod tests {
         pool2.close().await;
     }
 
+    #[tokio::test]
+    async fn shutdown_during_sqlite_busy() -> Result<(), Box<dyn StdError + Send + Sync>> {
+        use sqlx::{sqlite::SqliteConnectOptions, Connection as _, SqliteConnection};
+        use std::ffi::{c_int, c_void};
+        use tokio::sync::Notify;
+
+        static BUSY: Notify = Notify::const_new();
+        unsafe extern "C" {
+            fn sqlite3_busy_handler(
+                db: *mut c_void,
+                callback: extern "C" fn(*mut c_void, c_int) -> c_int,
+                context: *mut c_void,
+            ) -> c_int;
+        }
+        extern "C" fn busy(_: *mut c_void, retries: c_int) -> c_int {
+            // 只唤醒当前等待者，两轮之间不留通知。限速并限制重试，避免失败时阻塞线程。
+            BUSY.notify_waiters();
+            std::thread::sleep(Duration::from_millis(2));
+            i32::from(retries < 5000)
+        }
+
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("busy.sqlite");
+        crate::db::migrate(&db).await?;
+        let opts = SqliteConnectOptions::new().filename(&db);
+        let pool = crate::db::sqlite_pool_options(1)
+            .connect_with(opts.clone())
+            .await?;
+        let media = Arc::new(crate::files::Files::open(&dir.path().join("media"))?);
+        let worker = crate::tts::worker::Worker::new(pool.clone(), media);
+        seed_tts_job(&pool, "queued-job").await;
+        let mut other = SqliteConnection::connect_with(&opts.busy_timeout(Duration::ZERO)).await?;
+        sqlx::query("CREATE TABLE probe(n INTEGER)")
+            .execute(&mut other)
+            .await?;
+        {
+            let mut conn = pool.acquire().await?;
+            sqlx::query("CREATE TEMP TABLE marker AS SELECT 1 AS n")
+                .execute(&mut *conn)
+                .await?;
+            let mut handle = conn.lock_handle().await?;
+            // SAFETY: lock_handle 独占此测试连接。回调只用静态通知，不借用上下文，
+            // 不重入 SQLite，连接关闭时 SQLite 一并移除回调。
+            let rc = unsafe {
+                sqlite3_busy_handler(
+                    handle.as_raw_handle().as_ptr().cast(),
+                    busy,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_eq!(rc, 0);
+        }
+
+        for claim in [false, true] {
+            let writer = other.begin_with("BEGIN IMMEDIATE").await?;
+            let (controller, shutdown) = Shutdown::channel();
+            let cancel = async {
+                BUSY.notified().await;
+                controller.trigger();
+            };
+            let operation = async {
+                if claim {
+                    let (id, _) = worker.claim_with_wait_until(&shutdown).await.unwrap();
+                    assert_eq!(id, None);
+                } else {
+                    let tx = begin_immediate_cancellable(&pool, &shutdown).await.unwrap();
+                    assert!(tx.is_none());
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(cancel, operation);
+                // 取消已返回，SQLite 仍在重试，归还任务必须等到 BEGIN 完成。
+                BUSY.notified().await;
+                assert_eq!(pool.num_idle(), 0);
+            })
+            .await
+            .expect("shutdown must finish while SQLite is waiting for the writer");
+            writer.commit().await?;
+
+            let mut conn = pool.acquire().await?;
+            assert!(!conn.is_in_transaction());
+            // 外部连接不等待写锁，若上一个 BEGIN 泄漏会立即报 SQLITE_BUSY。
+            other
+                .begin_with("BEGIN IMMEDIATE")
+                .await?
+                .rollback()
+                .await?;
+            let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+            sqlx::query("INSERT INTO probe VALUES (2)")
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            sqlx::query("INSERT INTO probe SELECT n FROM temp.marker")
+                .execute(&mut *conn)
+                .await
+                .expect("the original connection must still support autocommit");
+        }
+        pool.close().await;
+        let writes: Vec<i64> = sqlx::query_scalar("SELECT n FROM probe ORDER BY n")
+            .fetch_all(&mut other)
+            .await?;
+        assert_eq!(writes, [1, 1, 2, 2]);
+        let job: (String, Option<String>) =
+            sqlx::query_as("SELECT status,lease_owner FROM tts_jobs WHERE id='queued-job'")
+                .fetch_one(&mut other)
+                .await?;
+        assert_eq!(job, ("queued".into(), None));
+        Ok(())
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn sqlite_pool_after_release_discards_cancelled_begin_without_dropping_clean_connections()
     {
