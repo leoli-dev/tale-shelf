@@ -260,6 +260,21 @@ mod tests {
             std::process::id().to_string()
         );
 
+        let hard_target = tmp.path().join("hard_target");
+        std::fs::write(&hard_target, std::process::id().to_string()).unwrap();
+        let hard_link = tmp.path().join("hard_link");
+        std::fs::hard_link(&hard_target, &hard_link).unwrap();
+        assert_eq!(
+            worker(&hard_link).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput,
+            "hardlinked heartbeat must be rejected"
+        );
+        assert!(hard_link.exists() && hard_target.exists());
+        assert_eq!(
+            std::fs::read_to_string(&hard_target).unwrap(),
+            std::process::id().to_string()
+        );
+
         let fifo = tmp.path().join("fifo");
         let c_fifo = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);

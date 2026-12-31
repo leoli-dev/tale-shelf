@@ -96,12 +96,28 @@ async fn run() -> Result<(), Box<dyn Error>> {
     }
     Ok(())
 }
+fn worker_env_path(
+    name: &str,
+    default: &str,
+    invalid: worker_ops::WorkerOpError,
+) -> Result<PathBuf, worker_ops::WorkerOpError> {
+    match env::var(name) {
+        Ok(raw) => Ok(PathBuf::from(raw)),
+        Err(env::VarError::NotPresent) => Ok(PathBuf::from(default)),
+        Err(env::VarError::NotUnicode(_)) => Err(invalid),
+    }
+}
 async fn run_worker() -> Result<tts::worker::RunOutcome, Box<dyn Error + Send + Sync>> {
-    let path = PathBuf::from(
-        env::var_os("TALESHELF_DATABASE_PATH").unwrap_or_else(|| "/data/state/app.sqlite".into()),
-    );
-    let media_root =
-        PathBuf::from(env::var_os("TALESHELF_MEDIA_ROOT").unwrap_or_else(|| "/data/media".into()));
+    let path = worker_env_path(
+        "TALESHELF_DATABASE_PATH",
+        "/data/state/app.sqlite",
+        worker_ops::WorkerOpError::InvalidDatabasePath,
+    )?;
+    let media_root = worker_env_path(
+        "TALESHELF_MEDIA_ROOT",
+        "/data/media",
+        worker_ops::WorkerOpError::InvalidMediaRoot,
+    )?;
     let slots = match env::var("TALESHELF_WORKER_SLOTS") {
         Ok(raw) => raw
             .parse::<usize>()

@@ -143,7 +143,27 @@ pub(crate) fn install_worker_panic_hook() {
     }));
 }
 
-/// 非阻塞打开并校验心跳路径为普通文件且大小受限，拒绝符号链接、FIFO 及其他特殊文件。
+fn ensure_single_link_regular(meta: &std::fs::Metadata) -> io::Result<()> {
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            WorkerOpError::ExpectedRegularFile,
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink() != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                WorkerOpError::ExpectedRegularFile,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 非阻塞打开并校验心跳路径为单链接普通文件且大小受限，拒绝符号链接、硬链接、FIFO 及其他特殊文件。
 pub(crate) fn read_heartbeat_regular(path: &Path) -> io::Result<(std::fs::Metadata, Vec<u8>)> {
     #[cfg(unix)]
     let file = {
@@ -156,21 +176,11 @@ pub(crate) fn read_heartbeat_regular(path: &Path) -> io::Result<(std::fs::Metada
     #[cfg(not(unix))]
     let file = {
         let meta = std::fs::symlink_metadata(path)?;
-        if !meta.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                WorkerOpError::ExpectedRegularFile,
-            ));
-        }
+        ensure_single_link_regular(&meta)?;
         std::fs::File::open(path)?
     };
     let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            WorkerOpError::ExpectedRegularFile,
-        ));
-    }
+    ensure_single_link_regular(&meta)?;
     if meta.len() > HEARTBEAT_MAX_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -188,8 +198,8 @@ pub(crate) fn read_heartbeat_regular(path: &Path) -> io::Result<(std::fs::Metada
     Ok((meta, buf))
 }
 
-/// 非阻塞写入当前进程 PID 到普通心跳文件：先以不截断、不跟随符号链接、非阻塞方式打开并验证
-/// 文件类型，再覆盖内容并修剪尾长，避免阻塞在无读者 FIFO 或破坏符号链接目标。
+/// 非阻塞写入当前进程 PID 到单链接普通心跳文件：先以不截断、不跟随符号链接、非阻塞方式打开并验证
+/// 文件类型与单链接属性，再覆盖内容并修剪尾长，避免阻塞在无读者 FIFO 或破坏符号链接/硬链接目标。
 pub(crate) fn write_own_heartbeat(path: &Path) -> io::Result<()> {
     let own_pid = std::process::id().to_string();
     write_heartbeat_regular(path, own_pid.as_bytes())
@@ -210,12 +220,7 @@ fn write_heartbeat_regular(path: &Path, payload: &[u8]) -> io::Result<()> {
     #[cfg(not(unix))]
     let mut file = {
         if let Ok(meta) = std::fs::symlink_metadata(path) {
-            if !meta.is_file() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    WorkerOpError::ExpectedRegularFile,
-                ));
-            }
+            ensure_single_link_regular(&meta)?;
         }
         std::fs::OpenOptions::new()
             .write(true)
@@ -223,12 +228,8 @@ fn write_heartbeat_regular(path: &Path, payload: &[u8]) -> io::Result<()> {
             .truncate(false)
             .open(path)?
     };
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            WorkerOpError::ExpectedRegularFile,
-        ));
-    }
+    let meta = file.metadata()?;
+    ensure_single_link_regular(&meta)?;
     file.write_all(payload)?;
     file.set_len(payload.len() as u64)?;
     Ok(())
@@ -246,47 +247,68 @@ impl HeartbeatWriter {
     }
 
     pub(crate) fn touch(&self, path: &Path) {
-        self.touch_with_cooldown(path, HEARTBEAT_ERROR_LOG_COOLDOWN);
+        let _ = self.touch_with_cooldown(path, HEARTBEAT_ERROR_LOG_COOLDOWN);
     }
 
-    fn touch_with_cooldown(&self, path: &Path, cooldown: Duration) {
+    fn touch_with_cooldown(&self, path: &Path, cooldown: Duration) -> Option<String> {
         match write_own_heartbeat(path) {
             Ok(()) => {
                 let mut guard = self.last_error.lock().unwrap_or_else(|e| e.into_inner());
                 *guard = None;
+                None
             }
             Err(err) => {
                 let summary = classify_error(&err);
                 let should_log = {
                     let mut guard = self.last_error.lock().unwrap_or_else(|e| e.into_inner());
                     let now = Instant::now();
-                    let emit = match guard.as_ref() {
+                    let emit_now = match guard.as_ref() {
                         None => true,
                         Some((prev, at)) => prev != &summary || now.duration_since(*at) >= cooldown,
                     };
-                    if emit {
+                    if emit_now {
                         *guard = Some((summary, now));
                     }
-                    emit
+                    emit_now
                 };
                 if should_log {
-                    log_error("worker_heartbeat", None, &err);
+                    let line = format_error_line("worker_heartbeat", None, &err);
+                    emit(&line);
+                    Some(line)
+                } else {
+                    None
                 }
             }
         }
     }
 }
 
-/// 仅在心跳路径为普通文件且内容与当前进程 PID 完全一致时移除，
-/// 拒绝跟随符号链接、避免阻塞在特殊文件上，且不误删其他进程的心跳。
+/// 仅在心跳路径为单链接普通文件、内容与当前进程 PID 完全一致且删除前身份匹配时移除，
+/// 拒绝跟随符号链接、拒绝硬链接、避免阻塞在特殊文件上，且不误删其他进程的心跳。
 pub(crate) fn remove_own_heartbeat(path: &Path) {
-    let Ok((_meta, buf)) = read_heartbeat_regular(path) else {
+    let Ok((meta, buf)) = read_heartbeat_regular(path) else {
         return;
     };
     let own_pid = std::process::id().to_string();
-    if buf == own_pid.as_bytes() {
-        let _ = std::fs::remove_file(path);
+    if buf != own_pid.as_bytes() {
+        return;
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(current) = std::fs::symlink_metadata(path) else {
+            return;
+        };
+        if ensure_single_link_regular(&current).is_err()
+            || current.dev() != meta.dev()
+            || current.ino() != meta.ino()
+        {
+            return;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = meta;
+    let _ = std::fs::remove_file(path);
 }
 
 struct LogQueue {
@@ -557,6 +579,8 @@ pub(crate) fn log_raw(line: &str) {
 #[derive(Debug)]
 pub(crate) enum WorkerOpError {
     InvalidWorkerSlots,
+    InvalidDatabasePath,
+    InvalidMediaRoot,
     BatchControl {
         code: &'static str,
     },
@@ -595,6 +619,8 @@ impl fmt::Display for WorkerOpError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidWorkerSlots => f.write_str("worker slots must be between 1 and 64"),
+            Self::InvalidDatabasePath => f.write_str("database path must be valid UTF-8"),
+            Self::InvalidMediaRoot => f.write_str("media root must be valid UTF-8"),
             Self::BatchControl { code } => write!(f, "batch control recovery failed: {code}"),
             Self::KeyringUnavailable => f.write_str("keyring unavailable"),
             Self::InvalidAudioEntry => f.write_str("invalid audio entry"),
@@ -742,6 +768,12 @@ pub(crate) fn classify_error(err: &(dyn StdError + 'static)) -> ErrorSummary {
             return match op_err {
                 WorkerOpError::InvalidWorkerSlots => {
                     ErrorSummary::simple("invalid_config", Some("worker_slots"))
+                }
+                WorkerOpError::InvalidDatabasePath => {
+                    ErrorSummary::simple("invalid_config", Some("database_path"))
+                }
+                WorkerOpError::InvalidMediaRoot => {
+                    ErrorSummary::simple("invalid_config", Some("media_root"))
                 }
                 WorkerOpError::BatchControl { code } => {
                     ErrorSummary::simple("batch_control", Some(code))
@@ -1104,6 +1136,17 @@ mod tests {
         assert!(line.contains("err_kind=internal"), "{line}");
         assert!(!line.contains("secret.internal"), "{line}");
         assert!(!line.contains("SENTINEL_KEY"), "{line}");
+
+        let db_cfg = format_error_line("worker_startup", None, &WorkerOpError::InvalidDatabasePath);
+        assert_eq!(
+            db_cfg,
+            "worker_error op=worker_startup err_kind=invalid_config detail=database_path"
+        );
+        let media_cfg = format_error_line("worker_startup", None, &WorkerOpError::InvalidMediaRoot);
+        assert_eq!(
+            media_cfg,
+            "worker_error op=worker_startup err_kind=invalid_config detail=media_root"
+        );
     }
 
     #[tokio::test]
@@ -2050,6 +2093,23 @@ mod tests {
             );
             assert!(target.exists(), "symlink target must not be removed");
 
+            let hard_target = dir.path().join("hard_target_hb");
+            let own_pid = std::process::id().to_string();
+            std::fs::write(&hard_target, &own_pid).unwrap();
+            let hard_link = dir.path().join("hard_link_hb");
+            std::fs::hard_link(&hard_target, &hard_link).unwrap();
+            remove_own_heartbeat(&hard_link);
+            assert!(hard_link.exists(), "hardlink path must be preserved");
+            assert!(
+                hard_target.exists(),
+                "hardlink target path must be preserved"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&hard_target).unwrap(),
+                own_pid,
+                "hardlink target content must be preserved"
+            );
+
             let fifo = dir.path().join("fifo_hb");
             let c_fifo = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
             assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
@@ -2088,6 +2148,19 @@ mod tests {
         assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "unchanged");
 
+        // 2b. Hardlink rejection leaves both paths and witness content untouched.
+        let hard_target = sentinel_dir.join("hard_witness");
+        std::fs::write(&hard_target, "hardlink-unchanged").unwrap();
+        let hard_link = sentinel_dir.join("heartbeat_hardlink");
+        std::fs::hard_link(&hard_target, &hard_link).unwrap();
+        let hard_err = write_own_heartbeat(&hard_link).expect_err("hardlink must be rejected");
+        assert_eq!(hard_err.kind(), io::ErrorKind::InvalidInput);
+        assert!(hard_link.exists() && hard_target.exists());
+        assert_eq!(
+            std::fs::read_to_string(&hard_target).unwrap(),
+            "hardlink-unchanged"
+        );
+
         // 3. No-reader FIFO is rejected immediately without blocking.
         let fifo = sentinel_dir.join("heartbeat_fifo");
         let c_fifo = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
@@ -2115,43 +2188,77 @@ mod tests {
         }
         drop(reader);
 
-        // 5. HeartbeatWriter rate-limits identical errors, sanitizes paths, and resets on recovery.
+        // 5. HeartbeatWriter rate-limits identical errors independently of global capture,
+        // sanitizes emitted lines, and resets throttle state on recovery.
         let capture = test_capture::LogCapture::start();
         let writer = HeartbeatWriter::new();
+        let mut emitted = Vec::new();
         for _ in 0..5 {
-            writer.touch_with_cooldown(&link, Duration::from_secs(60));
+            if let Some(line) = writer.touch_with_cooldown(&link, Duration::from_secs(60)) {
+                emitted.push(line);
+            }
         }
-        let lines = capture.snapshot();
-        let hb_lines: Vec<_> = lines
-            .iter()
-            .filter(|l| l.contains("op=worker_heartbeat"))
-            .collect();
         assert_eq!(
-            hb_lines.len(),
+            emitted.len(),
             1,
-            "repeated identical heartbeat write failures must be throttled: {hb_lines:?}"
+            "repeated identical heartbeat write failures must be throttled: {emitted:?}"
         );
         assert!(
-            !hb_lines[0].contains("SENTINEL_HB_SECRET_DIR")
-                && !hb_lines[0].contains("heartbeat_link"),
+            emitted[0].contains("worker_error op=worker_heartbeat"),
+            "{}",
+            emitted[0]
+        );
+        assert!(
+            !emitted[0].contains("SENTINEL_HB_SECRET_DIR")
+                && !emitted[0].contains("heartbeat_link"),
             "heartbeat error log leaked path: {}",
-            hb_lines[0]
+            emitted[0]
+        );
+        let hard_line = writer
+            .touch_with_cooldown(&hard_link, Duration::from_secs(60))
+            .expect("distinct error summary must emit a new log line");
+        assert!(
+            hard_line.contains("worker_error op=worker_heartbeat")
+                && hard_line.contains("err_kind=expected_regular_file"),
+            "{hard_line}"
+        );
+        assert!(
+            !hard_line.contains("SENTINEL_HB_SECRET_DIR")
+                && !hard_line.contains("heartbeat_hardlink"),
+            "hardlink error log leaked path: {hard_line}"
+        );
+        assert!(
+            writer
+                .touch_with_cooldown(&hard_link, Duration::from_secs(60))
+                .is_none(),
+            "repeated identical hardlink errors must be throttled"
         );
         // Recovery resets throttle state so a subsequent failure logs again.
-        writer.touch_with_cooldown(&regular, Duration::from_secs(60));
-        writer.touch_with_cooldown(&link, Duration::from_secs(60));
-        let hb_lines_after: Vec<_> = capture
-            .snapshot()
-            .into_iter()
-            .filter(|l| l.contains("op=worker_heartbeat"))
-            .collect();
-        assert_eq!(hb_lines_after.len(), 2, "{hb_lines_after:?}");
+        assert!(writer
+            .touch_with_cooldown(&regular, Duration::from_secs(60))
+            .is_none());
+        let after_recovery = writer
+            .touch_with_cooldown(&link, Duration::from_secs(60))
+            .expect("failure after recovery must emit a fresh log line");
+        assert_eq!(after_recovery, emitted[0]);
+
+        let captured = capture.snapshot();
+        assert!(
+            captured.iter().any(|l| l == &emitted[0]) && captured.iter().any(|l| l == &hard_line),
+            "emitted heartbeat errors must reach log output: {captured:?}"
+        );
+        assert!(
+            captured
+                .iter()
+                .all(|l| !l.contains("SENTINEL_HB_SECRET_DIR")),
+            "heartbeat error log leaked path to global output: {captured:?}"
+        );
     }
 
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn single_thread_worker_with_fifo_or_symlink_heartbeat_shuts_down_promptly() {
-        for mode in ["fifo", "symlink"] {
+        for mode in ["fifo", "symlink", "hardlink"] {
             let dir = tempfile::tempdir().unwrap();
             let db = dir.path().join("app.sqlite");
             crate::db::migrate(&db).await.unwrap();
@@ -2162,9 +2269,12 @@ mod tests {
             if mode == "fifo" {
                 let c_fifo = std::ffi::CString::new(hb.to_str().unwrap()).unwrap();
                 assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
-            } else {
+            } else if mode == "symlink" {
                 std::fs::write(&witness, "unchanged").unwrap();
                 std::os::unix::fs::symlink(&witness, &hb).unwrap();
+            } else {
+                std::fs::write(&witness, "unchanged").unwrap();
+                std::fs::hard_link(&witness, &hb).unwrap();
             }
 
             let mut worker = crate::tts::worker::Worker::new(pool.clone(), media);
@@ -2192,8 +2302,11 @@ mod tests {
 
             if mode == "fifo" {
                 assert!(hb.symlink_metadata().is_ok());
-            } else {
+            } else if mode == "symlink" {
                 assert!(hb.symlink_metadata().unwrap().file_type().is_symlink());
+                assert_eq!(std::fs::read_to_string(&witness).unwrap(), "unchanged");
+            } else {
+                assert!(hb.exists() && witness.exists());
                 assert_eq!(std::fs::read_to_string(&witness).unwrap(), "unchanged");
             }
             pool.close().await;

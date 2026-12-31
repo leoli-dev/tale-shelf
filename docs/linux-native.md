@@ -18,7 +18,7 @@
 
 Debian 12 运行依赖可用 `sudo apt-get install ca-certificates ffmpeg libgcc-s1` 安装。构建阶段另需编译工具链。
 
-使用专用的非特权服务账号。两个进程共用可写的数据库、媒体和备份目录，需要可写的 `/tmp`。后台健康检查需读取 `/proc`。SQLite 放在支持文件锁的本地文件系统。离线恢复要求目录 `flock` 和 `renameat2(RENAME_NOREPLACE)`。服务账号只应读取程序与网页资源。
+使用专用的非特权服务账号。两个进程共用可写的数据库、媒体和备份目录，后台进程需使用独立私有、可写的 `/tmp`（如 systemd 的 `PrivateTmp=yes`）存放心跳文件。后台健康检查需读取 `/proc`。SQLite 放在支持文件锁的本地文件系统。离线恢复要求目录 `flock` 和 `renameat2(RENAME_NOREPLACE)`。服务账号只应读取程序与网页资源。
 
 ## 构建和安装
 
@@ -50,7 +50,7 @@ sudo install -d -m 0750 -o taleshelf -g taleshelf \
 sudo install -d -m 0750 -o root -g taleshelf /etc/taleshelf/secrets
 ```
 
-给 API 和后台进程都设置以下环境变量，按部署调整路径和地址。原生可执行文件不会自行读取 Compose 的 `.env`。
+给 API 和后台进程都设置以下环境变量，按部署调整路径和地址。`TALESHELF_DATABASE_PATH` 和 `TALESHELF_MEDIA_ROOT` 须为合法 UTF-8 路径且两端保持一致（`worker` 遇到非 UTF-8 值会在启动阶段脱敏报错退出）。原生可执行文件不会自行读取 Compose 的 `.env`。
 
 ```dotenv
 TALESHELF_DATABASE_PATH=/var/lib/taleshelf/state/app.sqlite

@@ -1,11 +1,15 @@
 #![cfg(target_os = "linux")]
 
 use std::{
-    ffi::CString,
+    ffi::{CString, OsString},
     fs::{self, File},
     io::Read,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    os::unix::{fs::FileTypeExt, process::CommandExt},
+    os::unix::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::FileTypeExt,
+        process::CommandExt,
+    },
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
     sync::{Arc, Mutex},
@@ -264,6 +268,43 @@ fn migrate_temp_db(db: &Path) {
         "migrate failed: {}",
         String::from_utf8_lossy(&migrate.stderr)
     );
+}
+
+fn seed_file_deletion(db: &Path, rel_path: &str) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        use sqlx::{Connection, SqliteConnection};
+        let mut conn =
+            SqliteConnection::connect_with(&sqlx::sqlite::SqliteConnectOptions::new().filename(db))
+                .await
+                .unwrap();
+        sqlx::query("INSERT INTO file_deletions(rel_path, queued_at_ms) VALUES(?, 1)")
+            .bind(rel_path)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    });
+}
+
+fn count_file_deletions(db: &Path) -> i64 {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        use sqlx::{Connection, SqliteConnection};
+        let mut conn =
+            SqliteConnection::connect_with(&sqlx::sqlite::SqliteConnectOptions::new().filename(db))
+                .await
+                .unwrap();
+        sqlx::query_scalar("SELECT COUNT(*) FROM file_deletions")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap()
+    })
 }
 
 fn make_prefilled_blocking_pipe() -> (OwnedFd, OwnedFd) {
@@ -785,4 +826,147 @@ fn worker_single_thread_rejects_fifo_and_symlink_heartbeat_without_hanging() {
             );
         }
     }
+}
+
+#[test]
+fn worker_startup_non_utf8_paths_exit_nonzero_without_leak_or_cleanup() {
+    let _guard = WORKER_CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _hb_guard = HeartbeatPathGuard::new();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("app.sqlite");
+    let media = dir.path().join("media");
+    let backups = dir.path().join("backups");
+    migrate_temp_db(&db);
+    seed_file_deletion(&db, "covers/sentinel.jpg");
+
+    fs::create_dir_all(media.join("covers")).unwrap();
+    fs::write(media.join("covers/sentinel.jpg"), b"synthetic-cover").unwrap();
+
+    let mut bad_media_bytes = dir.path().as_os_str().as_bytes().to_vec();
+    bad_media_bytes.extend_from_slice(b"/SENTINEL_RAW_MEDIA_\xff");
+    let bad_media = OsString::from_vec(bad_media_bytes);
+    let bad_media_path = Path::new(&bad_media);
+    fs::create_dir_all(bad_media_path.join("covers")).unwrap();
+    fs::write(bad_media_path.join("covers/sentinel.jpg"), b"raw-cover").unwrap();
+
+    let mut bad_db_dir_bytes = dir.path().as_os_str().as_bytes().to_vec();
+    bad_db_dir_bytes.extend_from_slice(b"/SENTINEL_RAW_DB_\xff");
+    let bad_db_dir = OsString::from_vec(bad_db_dir_bytes);
+    fs::create_dir_all(&bad_db_dir).unwrap();
+    let bad_db = Path::new(&bad_db_dir).join("app.sqlite");
+    fs::hard_link(&db, &bad_db).unwrap();
+
+    // 1. Non-UTF-8 TALESHELF_MEDIA_ROOT fails early with sanitized config error,
+    // clears stale own-PID heartbeat, and runs no cleanup.
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_taleshelf"));
+    cmd.arg("worker")
+        .env("TALESHELF_DATABASE_PATH", &db)
+        .env("TALESHELF_MEDIA_ROOT", &bad_media)
+        .env("TALESHELF_BACKUP_ROOT", &backups)
+        .env("TALESHELF_WORKER_SLOTS", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    unsafe {
+        cmd.pre_exec(|| write_own_pid_to_heartbeat_pre_exec());
+    }
+    let mut worker = WorkerChild::spawn(&mut cmd);
+    let (status, stderr) = worker.wait_bounded(Duration::from_secs(5));
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "non-UTF-8 media root must exit 1; stderr={stderr}"
+    );
+    assert!(
+        stderr.contains("worker_error op=worker_startup err_kind=invalid_config detail=media_root"),
+        "expected sanitized media_root startup error, got: {stderr}"
+    );
+    assert!(
+        !stderr.contains("SENTINEL_RAW_MEDIA"),
+        "raw media root leaked to stderr: {stderr}"
+    );
+    assert!(
+        fs::symlink_metadata(WORKER_HEARTBEAT_PATH).is_err(),
+        "stale own-PID heartbeat must be removed before failing"
+    );
+    assert_eq!(
+        count_file_deletions(&db),
+        1,
+        "file_deletions queue must remain untouched on media_root config error"
+    );
+    assert!(media.join("covers/sentinel.jpg").exists());
+    assert!(bad_media_path.join("covers/sentinel.jpg").exists());
+    assert!(
+        !bad_media_path.join("tmp").exists(),
+        "media directory must not be initialized on config error"
+    );
+
+    // 2. Non-UTF-8 TALESHELF_DATABASE_PATH fails early with sanitized config error,
+    // clears stale own-PID heartbeat, and runs no cleanup.
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_taleshelf"));
+    cmd.arg("worker")
+        .env("TALESHELF_DATABASE_PATH", &bad_db)
+        .env("TALESHELF_MEDIA_ROOT", &media)
+        .env("TALESHELF_BACKUP_ROOT", &backups)
+        .env("TALESHELF_WORKER_SLOTS", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    unsafe {
+        cmd.pre_exec(|| write_own_pid_to_heartbeat_pre_exec());
+    }
+    let mut worker = WorkerChild::spawn(&mut cmd);
+    let (status, stderr) = worker.wait_bounded(Duration::from_secs(5));
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "non-UTF-8 database path must exit 1; stderr={stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "worker_error op=worker_startup err_kind=invalid_config detail=database_path"
+        ),
+        "expected sanitized database_path startup error, got: {stderr}"
+    );
+    assert!(
+        !stderr.contains("SENTINEL_RAW_DB"),
+        "raw database path leaked to stderr: {stderr}"
+    );
+    assert!(
+        fs::symlink_metadata(WORKER_HEARTBEAT_PATH).is_err(),
+        "stale own-PID heartbeat must be removed before failing"
+    );
+    assert_eq!(
+        count_file_deletions(&db),
+        1,
+        "file_deletions queue must remain untouched on database_path config error"
+    );
+    assert!(media.join("covers/sentinel.jpg").exists());
+    assert!(
+        !media.join("tmp").exists(),
+        "media directory must not be initialized on database_path config error"
+    );
+
+    // 3. Valid UTF-8 paths (including Chinese characters) continue to work normally.
+    let zh_db_dir = dir.path().join("中文库");
+    let zh_media = dir.path().join("中文媒体");
+    fs::create_dir_all(&zh_db_dir).unwrap();
+    let zh_db = zh_db_dir.join("app.sqlite");
+    migrate_temp_db(&zh_db);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_taleshelf"));
+    cmd.arg("worker")
+        .env("TALESHELF_DATABASE_PATH", &zh_db)
+        .env("TALESHELF_MEDIA_ROOT", &zh_media)
+        .env("TALESHELF_BACKUP_ROOT", &backups)
+        .env("TALESHELF_WORKER_SLOTS", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut worker = WorkerChild::spawn(&mut cmd);
+    worker.wait_ready_heartbeat(Duration::from_secs(15));
+    worker.send_signal(libc::SIGTERM, "sigterm");
+    let (status, stderr) = worker.wait_bounded(Duration::from_secs(5));
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "valid Chinese UTF-8 paths must run and exit cleanly; stderr={stderr}"
+    );
+    assert!(fs::symlink_metadata(WORKER_HEARTBEAT_PATH).is_err());
 }
