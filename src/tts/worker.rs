@@ -133,6 +133,7 @@ impl Worker {
         let id:Option<String>=sqlx::query_scalar("SELECT j.id FROM tts_slots j
             LEFT JOIN tts_providers p ON p.id=j.slot LEFT JOIN user_queue_state u ON u.user_id=j.owner_id
             WHERE NOT EXISTS(SELECT 1 FROM tts_quality WHERE job_id=j.id AND (batch_hold OR inflight IS NOT NULL OR j.error_code='QUALITY_UNCERTAIN'))
+            AND (j.batch_id IS NULL OR NOT EXISTS(SELECT 1 FROM tts_batches b WHERE b.id=j.batch_id AND b.pending_control IN ('cancel','pause')))
             AND ((p.enabled=1 AND p.health_status IN ('ok','unknown')) OR j.slot IS NULL)
             AND (
                 (

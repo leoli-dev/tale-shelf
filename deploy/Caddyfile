@@ -1,7 +1,7 @@
 {$TALESHELF_HOST:localhost} {
     tls internal
     @queue_json {
-        path /api/v1/queue /api/v1/queue/* /api/v1/batches/*/pause /api/v1/batches/*/resume /api/v1/batches/*/cancel
+        path /api/v1/queue /api/v1/queue/* /api/v1/batches/*/pause /api/v1/batches/*/resume /api/v1/batches/*/cancel /api/v1/batches/*/retry
     }
     header @queue_json +Vary Accept-Encoding
     encode @queue_json gzip {

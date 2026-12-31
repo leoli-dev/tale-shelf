@@ -22,6 +22,49 @@ use std::{
 use tokio::sync::Semaphore;
 
 static SLOT: Semaphore = Semaphore::const_new(1);
+
+#[cfg(test)]
+pub(crate) mod test_sync {
+    use std::collections::HashMap;
+    use std::sync::{Arc, LazyLock, Mutex};
+    use tokio::sync::Notify;
+
+    type GatePair = (Arc<Notify>, Arc<Notify>);
+
+    static GATES: LazyLock<Mutex<HashMap<String, GatePair>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    pub(crate) struct GateGuard(String);
+
+    impl Drop for GateGuard {
+        fn drop(&mut self) {
+            if let Ok(mut gates) = GATES.lock() {
+                if let Some((acquired, release)) = gates.remove(&self.0) {
+                    acquired.notify_waiters();
+                    release.notify_waiters();
+                }
+            }
+        }
+    }
+
+    pub(crate) fn arm(id: &str) -> (Arc<Notify>, Arc<Notify>, GateGuard) {
+        let acquired = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        GATES
+            .lock()
+            .unwrap()
+            .insert(id.to_owned(), (acquired.clone(), release.clone()));
+        (acquired, release, GateGuard(id.to_owned()))
+    }
+
+    pub(super) async fn wait_if_armed(id: &str) {
+        let gate = GATES.lock().unwrap().remove(id);
+        if let Some((acquired, release)) = gate {
+            acquired.notify_one();
+            release.notified().await;
+        }
+    }
+}
 pub(super) fn routes() -> Router<LibraryState> {
     Router::new()
         .route("/api/v1/audio/{id}/acoustics", post(run))
@@ -85,6 +128,8 @@ async fn inspect(
             "已有分析正在进行",
         )
     })?);
+    #[cfg(test)]
+    test_sync::wait_if_armed(id).await;
     let stop = Stop(Arc::default());
     let (audio, stamp) = snapshot
         .audio

@@ -28,6 +28,7 @@ const {RenditionItem}=await import('../src/features/tts/RenditionItem.tsx');
 const {AddProviderSheet}=await import('../src/pages/admin/AddProviderSheet.tsx');
 const {ProviderDetail}=await import('../src/pages/admin/ProviderDetail.tsx');
 const {JobCard}=await import('../src/features/tts/JobCard.tsx');
+const {QueueHistory}=await import('../src/pages/queue/QueueHistory.tsx');
 const {Sheet}=await import('../src/ui/Sheet.tsx');
 
 const h=React.createElement,noop=()=>{};
@@ -1204,4 +1205,69 @@ test('legacy default-save 412 keeps the enqueued job and supports skipping witho
  assert.equal(generatePosts,1);
  assert.equal(defaultPuts,1);
  assert.deepEqual(queued,['job-old']);
+});
+
+test('QueueHistory associates each failed job row with its batch retry button when a book has multiple batches',async()=>{
+ const {PreferencesProvider}=await import('../src/features/reading/PreferencesProvider.tsx');
+ const {PlayerProvider}=await import('../src/features/player/PlayerProvider.tsx');
+ const prevDocEl=globalThis.document.documentElement;
+ const prevQS=globalThis.document.querySelector;
+ const prevWin=globalThis.window;
+ globalThis.document.documentElement={dataset:{}};
+ globalThis.document.querySelector=()=>null;
+ globalThis.window={addEventListener:noop,removeEventListener:noop,dispatchEvent:noop,matchMedia:()=>({matches:false,addEventListener:noop,removeEventListener:noop})};
+ let tree;
+ try{
+  const fakeApi={request:async()=>null,requestWithMeta:async()=>({body:{theme:'light',font_size:18,line_height:1.8,content_width:'medium',playback_rate:1,sleep_timer_minutes:null},etag:'"1"',status:200,headers:new Headers()})};
+  const mockAudio=()=>({addEventListener:noop,removeEventListener:noop,pause:noop,load:noop,play:async()=>{},currentTime:0,playbackRate:1,duration:0,paused:true,readyState:0,src:'',dataset:{},removeAttribute:noop,getAttribute:()=>null});
+  const renderOpts={createNodeMock:el=>el.type==='audio'?mockAudio():null};
+  const retried=[];
+  const makeJob=(id,batch_id,section_title,extra={})=>({
+   id,kind:'section',status:'failed',control:null,batch_id,
+   book_id:'book-1',book_title:'测试书',book_cover_url:null,
+   chapter_id:'ch-1',chapter_title:'第一章',chapter_position:0,
+   section_id:`sec-${id}`,section_title,section_position:0,revision_number:1,
+   provider_id:'p1',provider_label:'合成来源',model_display_name:'模型',voice_display_name:'声音',
+   preset_id:null,preset_name:null,options:{},
+   chunks_total:0,chunks_done:0,chars_total:10,chars_done:0,attempts:1,priority:0,
+   created_at_ms:100,updated_at_ms:200,started_at_ms:100,finished_at_ms:200,
+   duration_ms:null,next_attempt_at_ms:null,position:null,eta_seconds:null,
+   result_rendition_id:null,error_code:'TTS_ERROR',error_message:'失败',
+   ...extra,
+  });
+  const items=[
+   makeJob('j1','batch-a','第一节'),
+   makeJob('j2','batch-b','第二节',{attempt_no:1,phase:'ready',needs_disposal:true}),
+   makeJob('j3','batch-a','第三节'),
+   makeJob('j4',null,'第四节'),
+  ];
+  const reorder={active:null,announcement:'',pick:noop,move:noop,drop:noop,cancel:noop,disabled:true};
+  await act(async()=>{
+   tree=create(h(PreferencesProvider,{api:fakeApi,actor:'u1'},h(PlayerProvider,{api:fakeApi},h(QueueHistory,{
+    items,reorder,busy:false,act:noop,
+    batchRetry:async id=>{retried.push(id);},
+   }))),renderOpts);
+  });
+  const batchButtons=tree.root.findAll(n=>n.type==='button'&&n.props['data-batch-id']);
+  assert.equal(batchButtons.length,2);
+  assert.equal(batchButtons[0].props['data-batch-id'],'batch-a');
+  assert.equal(batchButtons[0].props.disabled,false);
+  assert.match(textOf(batchButtons[0]),/重试批次 1 失败（2 节）/);
+  assert.equal(batchButtons[1].props['data-batch-id'],'batch-b');
+  assert.equal(batchButtons[1].props.disabled,true);
+  assert.match(textOf(batchButtons[1]),/重试批次 2 失败（可重试 0\/1 节）/);
+  const tags=tree.root.findAll(n=>n.type==='span'&&n.props.className==='queue-batch-tag');
+  assert.deepEqual(tags.map(n=>[n.props['data-batch-id'],textOf(n)]),[
+   ['batch-a','批次 1'],
+   ['batch-b','批次 2'],
+   ['batch-a','批次 1'],
+  ]);
+  await act(async()=>batchButtons[0].props.onClick());
+  assert.deepEqual(retried,['batch-a']);
+ }finally{
+  if(tree)await act(async()=>tree.unmount());
+  globalThis.document.documentElement=prevDocEl;
+  if(prevQS===undefined)delete globalThis.document.querySelector;else globalThis.document.querySelector=prevQS;
+  if(prevWin===undefined)delete globalThis.window;else globalThis.window=prevWin;
+ }
 });

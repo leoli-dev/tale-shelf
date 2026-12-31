@@ -1,5 +1,5 @@
 /**
- * 源文件 SHA-256： 475864577fad93c41cc098d019cfab19ebdfee335a6debdbe8a1c3c5f220b349
+ * 源文件 SHA-256： 84f6ce6b202b4f2165ae7ae2a94c9bdbe3570364650c097af6407c74ab1fe101
  * 生成命令 npm run api:generate
  * 校验命令 npm run api:check
  */
@@ -1685,7 +1685,7 @@ export interface paths {
         put?: never;
         /**
          * 提交批量生成
-         * @description 提交前只读预检范围、声音授权与逐节校验，避免确定性校验错误产生脏数据；写入阶段自动按顺序分事务切片，每事务最多新增 2,000 个任务，归属同一个逻辑 batch_id，并返回写入批数 chunks。优先排除已有当前修订音频的节，再排除完全一致的活动任务。即使 skip_existing=false，仍按与单节及重试相同的完整条件去重，包括用户、修订、来源、模型、冻结参考声音、规范化选项和位置规则。批量任务没有位置规则，不与带规则的单节任务冲突。启用 X-TTS-Planner 时仍保持最多 32 节上限。空结果不写入；断线或中断后携带同一 Idempotency-Key 可继续完成或重放原结果，不更改图书默认值。
+         * @description 提交前只读预检范围、声音授权与逐节校验，避免确定性校验错误产生脏数据；首片事务固定有序范围、节修订、有效声音配置并在全局幂等表预留 Idempotency-Key，避免跨片移动章节漏排、改预设混音或其他接口抢占幂等键；写入阶段自动分事务切片，每事务最多新增 2,000 个任务，归属同一个逻辑 batch_id，并返回写入批数 chunks（旧缓存重放缺失时补全为 1）。若后续切片遇到不可恢复的确定性 4xx 错误，会安全收口已提交首片、持久化可重放的带 batch_id 错误结果并释放书锁，同键重放不会重复建批。优先排除已有当前修订音频的节，再排除完全一致的活动任务。即使 skip_existing=false，仍按与单节及重试相同的完整条件去重，包括用户、修订、来源、模型、冻结参考声音、规范化选项和位置规则。批量任务没有位置规则，不与带规则的单节任务冲突。启用 X-TTS-Planner 时仍保持最多 32 节上限。空结果不写入；断线或中断后携带同一 Idempotency-Key 可继续完成或重放原结果，不更改图书默认值。
          */
         post: operations["generate_batch"];
         delete?: never;
@@ -2979,6 +2979,8 @@ export interface components {
                     revision_id?: string;
                 };
                 job_id?: string;
+                /** @description 跨事务批量写入在后续切片遇到确定性错误前已提交首片时，返回已创建的批次标识；同 Idempotency-Key 重放会返回同一结果。 */
+                batch_id?: string;
                 /** @description REFERENCE_VOICE_IN_USE 时受影响的排队/运行任务数。 */
                 affected_jobs?: number;
             };
@@ -3595,8 +3597,8 @@ export interface components {
             queued: number;
             skipped: number;
             already_queued: number;
-            /** @description 本次写入实际提交的事务批数（每事务最多新增 2,000 个任务）。 */
-            chunks: number;
+            /** @description 本次写入实际提交的事务批数（每事务最多新增 2,000 个任务）；重放升级前旧缓存时按 1 补全，客户端也应兼容省略。 */
+            chunks?: number;
         };
         BatchGroup: {
             id: string;

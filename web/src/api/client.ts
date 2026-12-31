@@ -25,6 +25,7 @@ export function knownEnum<T extends string>(value: unknown, allowed: readonly T[
 }
 export class ApiError extends Error {
   jobId?:string;
+  batchId?:string;
   affectedJobs?:number;
   fieldErrors:Record<string,string>={};
   verifiedProblem = false;
@@ -88,6 +89,7 @@ function errorFor(status: number, body: unknown): ApiError {
     const error=new ApiError('http', message, status, known, retryable, safeDetail);
     if(diagnostic)error.diagnostic=diagnostic;
     if(known==="JOB_EXISTS"&&typeof body==="object"&&body!==null&&"job_id" in body&&typeof body.job_id==="string")error.jobId=body.job_id;
+    if(typeof body==="object"&&body!==null&&"batch_id" in body&&typeof body.batch_id==="string"&&body.batch_id)error.batchId=body.batch_id;
     if(known==="REFERENCE_VOICE_IN_USE"&&typeof body==="object"&&body!==null&&"affected_jobs" in body&&typeof body.affected_jobs==="number"&&Number.isSafeInteger(body.affected_jobs))error.affectedJobs=body.affected_jobs;
     if((status===422&&known==='VALIDATION_FAILED'||status===409&&known==='PRESET_NAME_TAKEN')&&typeof body==='object'&&body!==null&&'field_errors' in body&&Array.isArray(body.field_errors)){
       const fields:Record<string,string>=Object.create(null);

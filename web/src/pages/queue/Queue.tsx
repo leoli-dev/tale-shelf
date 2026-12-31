@@ -10,7 +10,7 @@ import {createPortal} from 'react-dom';
 import type {RouteProps} from '../../routes';
 import {ApiError} from '../../api/client';
 import {useQueue} from '../../features/queue/QueueProvider';
-import {resumeWarning,batchAcknowledgement,reconcileBatchNotice,type BatchAction,type BatchCommandNotice,compareHistoryVersion,queueFilters,queueView,queueJobs,batchJobs,providerHealth,visibleDropAfter,type Job} from '../../features/queue/data';
+import {resumeWarning,batchAcknowledgement,captureBatchRetrySnapshot,reconcileBatchNotice,type BatchAction,type BatchCommandNotice,compareHistoryVersion,queueFilters,queueView,queueJobs,batchJobs,providerHealth,visibleDropAfter,type Job} from '../../features/queue/data';
 import {useReorder} from '../../features/reorder/useReorder';
 import {json,message} from '../../features/library/data';
 import {Button} from '../../ui/Button';
@@ -44,7 +44,7 @@ export function Queue({api,headerActions,actor}:RouteProps){
  const jobs=view?queueJobs(view):new Map<string,Job>();
  const [batchMessages,setBatchMessages]=useState<Record<string,BatchCommandNotice>>({});
  const [controlledJobs,setControlledJobs]=useState<Set<string>>(new Set());
- useEffect(()=>{if(!readView)return;setBatchMessages(previous=>{let changed=false;const next={...previous};for(const [id,result] of Object.entries(previous)){const current=reconcileBatchNotice(readView,id,result,readVersion);if(current.text!==result.text||current.pending!==result.pending){next[id]=current;changed=true;}}return changed?next:previous;});},[readView,readVersion]);
+ useEffect(()=>{if(!readView)return;setBatchMessages(previous=>{let changed=false;const next={...previous};for(const [id,result] of Object.entries(previous)){const current=reconcileBatchNotice(readView,id,result,readVersion);if(current.text!==result.text||current.pending!==result.pending||current.warn!==result.warn){next[id]=current;changed=true;}}return changed?next:previous;});},[readView,readVersion]);
  const batchPositions=new Map(view?.batches.flatMap(batch=>batch.job_ids.map((id,index)=>[id,{ordinal:index+1,total:batch.total}] as const))??[]);
  const active=(view?.active??[]).filter(j=>matches(j)||!!j.batch_id&&visibleBatches.has(j.batch_id));
  const jOrdinal=(j:Job)=>batchPositions.get(j.id)?.ordinal??0;
@@ -88,10 +88,11 @@ export function Queue({api,headerActions,actor}:RouteProps){
 
  async function controlBatch(id:string,action:BatchAction) {
   if(busy)return;
-  const submittedRead=readSerial();setBusy(true);setInFlightBatches(ids=>new Set([...ids,id]));
+  const submittedRead=readSerial(),retryBefore=action==='retry'?captureBatchRetrySnapshot(view,id):undefined;
+  setBusy(true);setInFlightBatches(ids=>new Set([...ids,id]));
   try {
    const committed=queueView(await api.request(`/batches/{id}/${action}`,{method:'POST',pathParams:{id}}));
-   const acknowledged=batchAcknowledgement(action,readSerial());setBatchResult(committed,id,submittedRead);
+   const acknowledged=batchAcknowledgement(action,readSerial(),retryBefore);setBatchResult(committed,id,submittedRead);
    if(action==='cancel')setControlledBatches(ids=>new Set([...ids,id]));
    if(action==='retry')setFilterReload(n=>n+1);
    setBatchMessages(previous=>({...previous,[id]:acknowledged}));

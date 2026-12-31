@@ -1493,13 +1493,24 @@ async fn batch_auto_split_external_mutation_maintenance_and_chunked_retry() {
             })
         }),
     );
-    let (status, _) = a.batch(a.batch_input().await, "trash-mid-flight").await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    let state: String = sqlx::query_scalar("SELECT admission_state FROM tts_batches LIMIT 1")
+    let (status, trashed_err) = a.batch(a.batch_input().await, "trash-mid-flight").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{trashed_err}");
+    let partial_batch_id = trashed_err["error"]["batch_id"]
+        .as_str()
+        .expect("mid-flight 4xx must return committed partial batch_id")
+        .to_owned();
+    let state: String = sqlx::query_scalar("SELECT admission_state FROM tts_batches WHERE id=?")
+        .bind(&partial_batch_id)
         .fetch_one(&a.f.pool)
         .await
         .unwrap();
     assert_eq!(state, "committed");
+    // Replaying the exact same key replays the persisted 404 with batch_id without duplicating jobs.
+    let (replay_status, replay_err) = a.batch(a.batch_input().await, "trash-mid-flight").await;
+    assert_eq!(replay_status, StatusCode::NOT_FOUND);
+    assert_eq!(replay_err, trashed_err);
+    assert_eq!(a.count("tts_batches").await, 1);
+    assert_eq!(a.count("tts_jobs").await, 2000);
 
     // 2. Maintenance protects fresh admitting batches (<24h) and settles crashed ones (>24h).
     let b = AudioFixture::new().await;
@@ -1567,4 +1578,516 @@ async fn batch_auto_split_external_mutation_maintenance_and_chunked_retry() {
     assert_eq!(retried["batches"][0]["id"], batch);
     assert_eq!(retried["batches"][0]["active_count"], 2004);
     assert_eq!(retried["batches"][0]["failed"], 2);
+}
+
+#[tokio::test]
+async fn batch_auto_split_freezes_order_revisions_and_effective_config() {
+    // 3 chapters: A (1,999 sections), B (1 section), C (163 sections) => 2,163 total.
+    // Between chunk 1 (A1999 + B1) and chunk 2 (C163), move C before A, edit a section
+    // in C to a new revision, change the preset voice without X-Preset-Version, AND
+    // simulate a crash before resuming with the same Idempotency-Key.
+    let a = AudioFixture::new().await;
+    let ch_a: String = sqlx::query_scalar("SELECT id FROM chapters WHERE book_id=? LIMIT 1")
+        .bind(&a.b)
+        .fetch_one(&a.f.pool)
+        .await
+        .unwrap();
+    let ch_b = uuid::Uuid::new_v4().to_string();
+    let ch_c = uuid::Uuid::new_v4().to_string();
+    let mut seed_tx = a.f.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    sqlx::query(
+        "INSERT INTO chapters(id,book_id,title,position,created_at_ms,updated_at_ms)
+         VALUES(?,?,'章B',1,1,1),(?,?,'章C',2,1,1)",
+    )
+    .bind(&ch_b)
+    .bind(&a.b)
+    .bind(&ch_c)
+    .bind(&a.b)
+    .execute(&mut *seed_tx)
+    .await
+    .unwrap();
+    // Chapter A already has 1 section (a.s); add 1,998 more -> 1,999 total in A.
+    sqlx::query(
+        "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1998)
+         INSERT INTO sections(id,chapter_id,title,position,current_revision_id,created_at_ms,updated_at_ms)
+         SELECT printf('sec-a-%04d',n.x),?,printf('A-%d',n.x),n.x,printf('rev-a-%04d',n.x),1,1 FROM n",
+    )
+    .bind(&ch_a)
+    .execute(&mut *seed_tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1998)
+         INSERT INTO section_revisions(id,section_id,number,text,char_count,sha256,origin,created_by,created_at_ms)
+         SELECT printf('rev-a-%04d',n.x),printf('sec-a-%04d',n.x),1,'甲乙丙丁',4,?,'paste',?,1 FROM n",
+    )
+    .bind("0".repeat(64))
+    .bind(&a.u)
+    .execute(&mut *seed_tx)
+    .await
+    .unwrap();
+    // Chapter B: 1 section.
+    sqlx::query(
+        "INSERT INTO sections(id,chapter_id,title,position,current_revision_id,created_at_ms,updated_at_ms)
+         VALUES('sec-b-0000',?,'B-0',0,'rev-b-0000',1,1)",
+    )
+    .bind(&ch_b)
+    .execute(&mut *seed_tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO section_revisions(id,section_id,number,text,char_count,sha256,origin,created_by,created_at_ms)
+         VALUES('rev-b-0000','sec-b-0000',1,'甲乙丙丁',4,?,'paste',?,1)",
+    )
+    .bind("0".repeat(64))
+    .bind(&a.u)
+    .execute(&mut *seed_tx)
+    .await
+    .unwrap();
+    // Chapter C: 163 sections.
+    sqlx::query(
+        "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<162)
+         INSERT INTO sections(id,chapter_id,title,position,current_revision_id,created_at_ms,updated_at_ms)
+         SELECT printf('sec-c-%04d',n.x),?,printf('C-%d',n.x),n.x,printf('rev-c-%04d',n.x),1,1 FROM n",
+    )
+    .bind(&ch_c)
+    .execute(&mut *seed_tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<162)
+         INSERT INTO section_revisions(id,section_id,number,text,char_count,sha256,origin,created_by,created_at_ms)
+         SELECT printf('rev-c-%04d',n.x),printf('sec-c-%04d',n.x),1,'甲乙丙丁',4,?,'paste',?,1 FROM n",
+    )
+    .bind("0".repeat(64))
+    .bind(&a.u)
+    .execute(&mut *seed_tx)
+    .await
+    .unwrap();
+    seed_tx.commit().await.unwrap();
+
+    let input = a.batch_input().await;
+    let preset_id = input["preset_id"].as_str().unwrap().to_owned();
+    let key = "freeze-order-rev-voice";
+    let pool = a.f.pool.clone();
+    let ch_a_move = ch_a.clone();
+    let ch_b_move = ch_b.clone();
+    let ch_c_move = ch_c.clone();
+    let user_id = a.u.clone();
+    let preset_mut = preset_id.clone();
+    {
+        let _hook = crate::tts::queue::batches::test_hooks::install(
+            key,
+            std::sync::Arc::new(move |ev| {
+                let pool = pool.clone();
+                let ch_a = ch_a_move.clone();
+                let ch_b = ch_b_move.clone();
+                let ch_c = ch_c_move.clone();
+                let user_id = user_id.clone();
+                let preset_id = preset_mut.clone();
+                Box::pin(async move {
+                    assert_eq!(ev.chunk_index, 0);
+                    assert_eq!(ev.inserted_in_tx, 2000);
+                    assert!(ev.has_more);
+                    // 1. Move Chapter C BEFORE Chapter A!
+                    sqlx::query("UPDATE chapters SET position=CASE id WHEN ? THEN 0 WHEN ? THEN 1 WHEN ? THEN 2 END WHERE id IN (?,?,?)")
+                        .bind(&ch_c).bind(&ch_a).bind(&ch_b)
+                        .bind(&ch_c).bind(&ch_a).bind(&ch_b)
+                        .execute(&pool).await.unwrap();
+                    // 2. Advance sec-c-0010 to a brand-new revision!
+                    sqlx::query(
+                        "INSERT INTO section_revisions(id,section_id,number,text,char_count,sha256,origin,created_by,created_at_ms)
+                         VALUES('rev-c-0010-v2','sec-c-0010',2,'修改后的新正文',7,?,'paste',?,2)",
+                    )
+                    .bind("1".repeat(64))
+                    .bind(&user_id)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                    sqlx::query("UPDATE sections SET current_revision_id='rev-c-0010-v2' WHERE id='sec-c-0010'")
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                    // 3. Change preset voice from fake-low to fake-high (without X-Preset-Version)!
+                    sqlx::query(
+                        "UPDATE tts_presets SET voice_key='fake-high',version=version+1 WHERE id=?",
+                    )
+                    .bind(&preset_id)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                    // 4. Simulate a crash right after chunk 1 so recovery reads frozen_plan_json from DB.
+                    crate::tts::queue::batches::test_hooks::HookAction::AbortCrash
+                })
+            }),
+        );
+        let (status, _) = a.batch(input.clone(), key).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    // Resume with the same key and NO X-Preset-Version header.
+    let (status, resumed) = a.batch(input, key).await;
+    assert_eq!(status, StatusCode::CREATED, "{resumed}");
+    assert_eq!(resumed["queued"], 2163);
+    assert_eq!(resumed["chunks"], 2);
+    let batch_id = resumed["batch_id"].as_str().unwrap();
+
+    // Every single Chapter C section must be queued at ordinals 2000..2162 in exact order!
+    let c_sections: Vec<(i64, String, String, String)> = sqlx::query_as(
+        "SELECT batch_ordinal, section_id, section_revision_id, voice_key
+         FROM tts_jobs WHERE batch_id=? AND batch_ordinal>=2000 ORDER BY batch_ordinal",
+    )
+    .bind(batch_id)
+    .fetch_all(&a.f.pool)
+    .await
+    .unwrap();
+    assert_eq!(c_sections.len(), 163);
+    for (i, (ord, sid, rev, voice)) in c_sections.iter().enumerate() {
+        assert_eq!(*ord, 2000 + i as i64);
+        assert_eq!(sid, &format!("sec-c-{i:04}"));
+        assert_eq!(
+            rev,
+            &format!("rev-c-{i:04}"),
+            "frozen revision must be preserved"
+        );
+        assert_eq!(voice, "fake-low", "no mixed voices across chunks");
+    }
+    let distinct_voices: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT voice_key FROM tts_jobs WHERE batch_id=?")
+            .bind(batch_id)
+            .fetch_all(&a.f.pool)
+            .await
+            .unwrap();
+    assert_eq!(distinct_voices, vec!["fake-low"]);
+}
+
+#[tokio::test]
+async fn batch_global_idempotency_reservation_blocks_other_endpoints_and_prevents_book_lock_leak() {
+    let a = AudioFixture::new().await;
+    a.add_sections(2162).await;
+    let input = a.batch_input().await;
+    let key = "global-idem-lock-2163";
+    let f_app = a.f.app.clone();
+    let cookie = a.c.clone();
+    let csrf = a.t.clone();
+    let section_id = a.s.clone();
+    let single_body = a.selection(&a.m, "fake-high", json!({})).await;
+    let _hook = crate::tts::queue::batches::test_hooks::install(
+        key,
+        std::sync::Arc::new(move |ev| {
+            let app = f_app.clone();
+            let cookie = cookie.clone();
+            let csrf = csrf.clone();
+            let section_id = section_id.clone();
+            let single_body = single_body.clone();
+            Box::pin(async move {
+                if ev.chunk_index == 0 {
+                    // Another endpoint attempting to use the same Idempotency-Key while
+                    // chunk 1 is committed and chunk 2 is admitting must get 422 IDEMPOTENCY_KEY_REUSED.
+                    let req = Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/v1/sections/{section_id}/generate"))
+                        .header("origin", "https://localhost")
+                        .header("cookie", &cookie)
+                        .header("x-csrf-token", &csrf)
+                        .header("idempotency-key", key)
+                        .header("content-type", "application/json")
+                        .body(Body::from(single_body.to_string()))
+                        .unwrap();
+                    let resp = app.oneshot(req).await.unwrap();
+                    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+                    let body: Value = serde_json::from_slice(
+                        &to_bytes(resp.into_body(), 1024 * 1024).await.unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(body["error"]["code"], "IDEMPOTENCY_KEY_REUSED");
+                }
+                crate::tts::queue::batches::test_hooks::HookAction::Continue
+            })
+        }),
+    );
+    let (status, submitted) = a.batch(input.clone(), key).await;
+    assert_eq!(status, StatusCode::CREATED, "{submitted}");
+    assert_eq!(submitted["queued"], 2163);
+    assert_eq!(submitted["chunks"], 2);
+    // Book lock must be released cleanly after completion.
+    let admitting: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM tts_batches WHERE owner_id=? AND book_id=? AND admission_state='admitting'",
+    )
+    .bind(&a.u)
+    .bind(&a.b)
+    .fetch_one(&a.f.pool)
+    .await
+    .unwrap();
+    assert_eq!(admitting, 0);
+    // A subsequent batch with a new key on the same book must not be blocked.
+    let mut next_input = input;
+    next_input["preset_id"] = a.selection(&a.m, "fake-high", json!({})).await["preset_id"].clone();
+    next_input["scope"] = json!({"kind":"sections","section_ids":[a.s]});
+    let (next_status, next_body) = a.batch(next_input, "after-global-idem-key").await;
+    assert_eq!(next_status, StatusCode::CREATED, "{next_body}");
+}
+
+#[tokio::test]
+async fn batch_control_version_isolation_cancel_no_resurrection_and_crash_recovery() {
+    // 1. 2,163 failed jobs: retry chunk 1 (2,000), then cancel fires before retry chunk 2.
+    // Old retry request must stop immediately and NEVER queue the remaining 163 jobs.
+    let a = AudioFixture::new().await;
+    a.add_sections(2162).await;
+    let (status, created) = a
+        .batch(a.batch_input().await, "ctrl-retry-cancel-seed")
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let batch_id = created["batch_id"].as_str().unwrap().to_owned();
+    let now = crate::auth::now_ms();
+    sqlx::query(
+        "UPDATE tts_jobs SET status='failed',error_code='TTS_ERROR',error_message='失败',finished_at_ms=? WHERE batch_id=?",
+    )
+    .bind(now)
+    .bind(&batch_id)
+    .execute(&a.f.pool)
+    .await
+    .unwrap();
+    let app = a.f.app.clone();
+    let cookie = a.c.clone();
+    let csrf = a.t.clone();
+    {
+        let _hook = crate::tts::queue::batches::test_hooks::install_control(
+            &batch_id,
+            "retry",
+            std::sync::Arc::new(move |ev| {
+                let app = app.clone();
+                let cookie = cookie.clone();
+                let csrf = csrf.clone();
+                Box::pin(async move {
+                    if ev.chunk_index == 0 {
+                        assert_eq!(ev.processed_in_tx, 2000);
+                        let req = Request::builder()
+                            .method("POST")
+                            .uri(format!("/api/v1/batches/{}/cancel", ev.batch_id))
+                            .header("origin", "https://localhost")
+                            .header("cookie", &cookie)
+                            .header("x-csrf-token", &csrf)
+                            .body(Body::empty())
+                            .unwrap();
+                        let resp = app.oneshot(req).await.unwrap();
+                        assert_eq!(resp.status(), StatusCode::OK);
+                    }
+                    crate::tts::queue::batches::test_hooks::HookAction::Continue
+                })
+            }),
+        );
+        let (s, _) = a
+            .call("POST", &format!("/batches/{batch_id}/retry"), Value::Null)
+            .await;
+        assert_eq!(s, StatusCode::OK);
+    }
+    let active: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM tts_jobs WHERE batch_id=? AND status IN ('queued','running','paused','retry_wait')",
+    )
+    .bind(&batch_id)
+    .fetch_one(&a.f.pool)
+    .await
+    .unwrap();
+    let canceled: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tts_jobs WHERE batch_id=? AND status='canceled'")
+            .bind(&batch_id)
+            .fetch_one(&a.f.pool)
+            .await
+            .unwrap();
+    let failed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tts_jobs WHERE batch_id=? AND status='failed'")
+            .bind(&batch_id)
+            .fetch_one(&a.f.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        active, 0,
+        "cancel must not be resurrected by stale retry chunk 2"
+    );
+    assert_eq!(canceled, 2000);
+    assert_eq!(failed, 163);
+
+    // 2. Pause/Resume interleaving across chunks: newer control wins cleanly across all 2,163 jobs.
+    let b = AudioFixture::new().await;
+    b.add_sections(2162).await;
+    let (_, created_b) = b
+        .batch(b.batch_input().await, "ctrl-pause-resume-seed")
+        .await;
+    let batch_b = created_b["batch_id"].as_str().unwrap().to_owned();
+    let app = b.f.app.clone();
+    let cookie = b.c.clone();
+    let csrf = b.t.clone();
+    {
+        let _hook = crate::tts::queue::batches::test_hooks::install_control(
+            &batch_b,
+            "pause",
+            std::sync::Arc::new(move |ev| {
+                let app = app.clone();
+                let cookie = cookie.clone();
+                let csrf = csrf.clone();
+                Box::pin(async move {
+                    if ev.chunk_index == 0 {
+                        let req = Request::builder()
+                            .method("POST")
+                            .uri(format!("/api/v1/batches/{}/resume", ev.batch_id))
+                            .header("origin", "https://localhost")
+                            .header("cookie", &cookie)
+                            .header("x-csrf-token", &csrf)
+                            .body(Body::empty())
+                            .unwrap();
+                        let resp = app.oneshot(req).await.unwrap();
+                        assert_eq!(resp.status(), StatusCode::OK);
+                    }
+                    crate::tts::queue::batches::test_hooks::HookAction::Continue
+                })
+            }),
+        );
+        let (s, _) = b
+            .call("POST", &format!("/batches/{batch_b}/pause"), Value::Null)
+            .await;
+        assert_eq!(s, StatusCode::OK);
+    }
+    let queued_b: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tts_jobs WHERE batch_id=? AND status='queued'")
+            .bind(&batch_b)
+            .fetch_one(&b.f.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        queued_b, 2163,
+        "stale pause must not pause chunk 2 after resume"
+    );
+
+    // 3. Interrupted cancel recovery: Worker refuses to claim un-canceled tail,
+    // pause/resume cannot supersede pending cancel, and Worker::recover() drains it.
+    let c = AudioFixture::new().await;
+    c.add_sections(2162).await;
+    let (_, created_c) = c
+        .batch(c.batch_input().await, "ctrl-cancel-crash-seed")
+        .await;
+    let batch_c = created_c["batch_id"].as_str().unwrap().to_owned();
+    {
+        let _hook = crate::tts::queue::batches::test_hooks::install_control(
+            &batch_c,
+            "cancel",
+            std::sync::Arc::new(|_| {
+                Box::pin(async { crate::tts::queue::batches::test_hooks::HookAction::AbortCrash })
+            }),
+        );
+        let (s, _) = c
+            .call("POST", &format!("/batches/{batch_c}/cancel"), Value::Null)
+            .await;
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    let pending: Option<String> =
+        sqlx::query_scalar("SELECT pending_control FROM tts_batches WHERE id=?")
+            .bind(&batch_c)
+            .fetch_one(&c.f.pool)
+            .await
+            .unwrap();
+    assert_eq!(pending.as_deref(), Some("cancel"));
+    let mut worker = crate::tts::worker::Worker::new(c.f.pool.clone(), c.f.files.clone());
+    worker.fake_enabled = true;
+    assert!(
+        worker.claim().await.unwrap().is_none(),
+        "worker must not claim tail jobs of a batch with pending cancel"
+    );
+    // A late resume during pending cancel must not supersede cancel; it drains the remaining 163 to canceled.
+    let (s, _) = c
+        .call("POST", &format!("/batches/{batch_c}/resume"), Value::Null)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let canceled_c: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tts_jobs WHERE batch_id=? AND status='canceled'")
+            .bind(&batch_c)
+            .fetch_one(&c.f.pool)
+            .await
+            .unwrap();
+    assert_eq!(canceled_c, 2163);
+    let pending_after: Option<String> =
+        sqlx::query_scalar("SELECT pending_control FROM tts_batches WHERE id=?")
+            .bind(&batch_c)
+            .fetch_one(&c.f.pool)
+            .await
+            .unwrap();
+    assert!(pending_after.is_none());
+
+    // 4. Crash recovery via Worker::recover() drains interrupted cancel cleanly.
+    let d = AudioFixture::new().await;
+    d.add_sections(2162).await;
+    let (_, created_d) = d.batch(d.batch_input().await, "ctrl-recover-seed").await;
+    let batch_d = created_d["batch_id"].as_str().unwrap().to_owned();
+    {
+        let _hook = crate::tts::queue::batches::test_hooks::install_control(
+            &batch_d,
+            "cancel",
+            std::sync::Arc::new(|_| {
+                Box::pin(async { crate::tts::queue::batches::test_hooks::HookAction::AbortCrash })
+            }),
+        );
+        assert_eq!(
+            d.call("POST", &format!("/batches/{batch_d}/cancel"), Value::Null)
+                .await
+                .0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+    let mut worker_d = crate::tts::worker::Worker::new(d.f.pool.clone(), d.f.files.clone());
+    worker_d.fake_enabled = true;
+    assert!(worker_d.claim().await.unwrap().is_none());
+    worker_d.recover().await.unwrap();
+    let canceled_d: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tts_jobs WHERE batch_id=? AND status='canceled'")
+            .bind(&batch_d)
+            .fetch_one(&d.f.pool)
+            .await
+            .unwrap();
+    assert_eq!(canceled_d, 2163);
+}
+
+#[tokio::test]
+async fn batch_replay_compat_with_legacy_cache_missing_chunks() {
+    let a = AudioFixture::new().await;
+    let input = a.batch_input().await;
+    let preset_id = input["preset_id"].as_str().unwrap();
+    let identity = json!({
+        "book": a.b,
+        "scope": {"kind": "book"},
+        "model_id": "",
+        "voice_key": "",
+        "options": {},
+        "skip_existing": true,
+        "preset_id": preset_id,
+    })
+    .to_string();
+    let digest = {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(identity.as_bytes()))
+    };
+    let legacy_body = json!({
+        "batch_id": "legacy-pre-upgrade-batch",
+        "queued": 5,
+        "skipped": 1,
+        "already_queued": 0,
+    })
+    .to_string();
+    sqlx::query(
+        "INSERT INTO idempotency_keys(user_id, key, request_sha256, response_status, response_body, created_at_ms)
+         VALUES(?, 'legacy-cache-key-1', ?, 201, ?, ?)",
+    )
+    .bind(&a.u)
+    .bind(&digest)
+    .bind(&legacy_body)
+    .bind(crate::auth::now_ms())
+    .execute(&a.f.pool)
+    .await
+    .unwrap();
+    let (status, body) = a.batch(input, "legacy-cache-key-1").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["batch_id"], "legacy-pre-upgrade-batch");
+    assert_eq!(body["queued"], 5);
+    assert_eq!(body["skipped"], 1);
+    assert_eq!(body["already_queued"], 0);
+    assert_eq!(body["chunks"], 1);
 }

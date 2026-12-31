@@ -7,6 +7,7 @@ use axum::{
 #[derive(Debug, Default)]
 struct ErrorExtra {
     current_revision_id: Option<String>,
+    batch_id: Option<String>,
     diagnostic: Option<serde_json::Value>,
 }
 #[derive(Debug)]
@@ -55,6 +56,10 @@ impl ApiError {
     }
     pub(crate) fn with_job_id(mut self, job: String) -> Self {
         self.job_id = Some(Box::new(serde_json::json!(job)));
+        self
+    }
+    pub(crate) fn with_batch_id(mut self, batch: String) -> Self {
+        self.extra.get_or_insert_with(Default::default).batch_id = Some(batch);
         self
     }
     pub(crate) fn with_affected_jobs(mut self, count: i64) -> Self {
@@ -109,6 +114,9 @@ impl ApiError {
         if let Some(extra) = self.extra {
             if let Some(revision) = extra.current_revision_id {
                 value["error"]["current_revision_id"] = serde_json::json!(revision);
+            }
+            if let Some(batch) = extra.batch_id {
+                value["error"]["batch_id"] = serde_json::json!(batch);
             }
             if let Some(diagnostic) = extra.diagnostic {
                 value["error"]["diagnostic"] = diagnostic;

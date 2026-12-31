@@ -25,6 +25,9 @@ impl Worker {
         sqlx::query("UPDATE tts_jobs SET status=CASE control WHEN 'cancel' THEN 'canceled' WHEN 'pause' THEN 'paused' ELSE 'queued' END,finished_at_ms=CASE WHEN control='cancel' THEN ? ELSE NULL END,chunks_total=CASE WHEN control='cancel' THEN 0 ELSE chunks_total END,chunks_done=CASE WHEN control='cancel' THEN 0 ELSE chunks_done END,chars_total=CASE WHEN control='cancel' THEN 0 ELSE chars_total END,chars_done=CASE WHEN control='cancel' THEN 0 ELSE chars_done END,control=NULL,lease_owner=NULL,lease_expires_at_ms=NULL,updated_at_ms=? WHERE status='running' AND lease_expires_at_ms<=?").bind(now).bind(now).bind(now).execute(&mut *tx).await?;
         sqlx::query("UPDATE tts_jobs SET status='paused',error_code='QUALITY_UNCERTAIN',error_message='请重新确认修复费用' WHERE status IN ('queued','retry_wait') AND EXISTS(SELECT 1 FROM tts_quality WHERE job_id=tts_jobs.id AND (inflight IS NOT NULL OR tts_jobs.error_code='QUALITY_UNCERTAIN'))").execute(&mut *tx).await?;
         tx.commit().await?;
+        crate::tts::queue::batches::drain_pending_controls(&self.pool, &self.files)
+            .await
+            .map_err(|e| format!("batch control recovery failed: {}", e.code()))?;
         Ok(())
     }
     pub async fn health(&self) -> Result<()> {
@@ -85,10 +88,11 @@ impl Worker {
         // Non-section jobs retain their original seven-day policy.
         let mut retention = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         // Settle crashed admitting batches older than 24 hours so they release
-        // book admission locks, idempotency keys and reserved queue ranks.
+        // book admission locks, idempotency keys, frozen plans and reserved queue ranks.
         sqlx::query(
             "UPDATE tts_batches
-             SET admission_state='committed', idempotency_key=NULL, reserved_rank_end=NULL, updated_at_ms=?1
+             SET admission_state='committed', idempotency_key=NULL, reserved_rank_end=NULL,
+                 frozen_plan_json=NULL, updated_at_ms=?1
              WHERE admission_state='admitting' AND coalesce(updated_at_ms, created_at_ms)<?2",
         )
         .bind(now)

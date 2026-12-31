@@ -52,9 +52,19 @@ pub(super) async fn checks(a: &AudioFixture, wires: &mut Vec<Value>) {
         a.call("POST", &url, json!({"revision_id":"old"})).await.0,
         StatusCode::UNPROCESSABLE_ENTITY
     );
+    let (acquired, release, _gate) = crate::audio::acoustics::test_sync::arm(&id);
     let (first, second) = tokio::join!(
-        a.call("POST", &url, body.clone()),
-        a.call("POST", &url, body.clone())
+        async {
+            let resp = a.call("POST", &url, body.clone()).await;
+            acquired.notify_one();
+            resp
+        },
+        async {
+            acquired.notified().await;
+            let resp = a.call("POST", &url, body.clone()).await;
+            release.notify_one();
+            resp
+        }
     );
     let mut statuses = [first.0.as_u16(), second.0.as_u16()];
     statuses.sort();

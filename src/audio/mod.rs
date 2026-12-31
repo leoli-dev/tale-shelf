@@ -1,4 +1,7 @@
+#[cfg(not(test))]
 mod acoustics;
+#[cfg(test)]
+pub(crate) mod acoustics;
 pub mod align;
 pub(crate) mod alignment;
 #[cfg(test)]

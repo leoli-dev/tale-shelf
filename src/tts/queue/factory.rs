@@ -336,6 +336,97 @@ pub(crate) async fn prepare_factory(
     })
 }
 
+pub(crate) async fn verify_prepared_live(
+    c: &mut SqliteConnection,
+    files: Option<&Files>,
+    exceptions: &str,
+    owner: &str,
+    prepared: &Prepared,
+) -> Result<(), ApiError> {
+    let model = sqlx::query(
+        "SELECT m.present,m.clone_enabled,p.kind,p.enabled,p.version,p.secret_envelope,p.base_url,p.settings_json
+         FROM tts_models m JOIN tts_providers p ON p.id=m.provider_id
+         WHERE m.id=? AND p.id=? AND m.model_key=?",
+    )
+    .bind(&prepared.model_id)
+    .bind(&prepared.provider_id)
+    .bind(&prepared.model_key)
+    .fetch_optional(&mut *c)
+    .await
+    .map_err(internal)?
+    .ok_or_else(cloning::unavailable)?;
+    if model.get::<&str, _>("kind") != "factory"
+        || !model.get::<bool, _>("enabled")
+        || !model.get::<bool, _>("present")
+        || model.get::<Option<bool>, _>("clone_enabled") != Some(true)
+        || model.get::<Option<Vec<u8>>, _>("secret_envelope").is_none()
+        || model.get::<i64, _>("version") != prepared.provider_version
+    {
+        return Err(cloning::unavailable());
+    }
+    let settings: Value = serde_json::from_str(model.get("settings_json")).map_err(internal)?;
+    let target = Target::read(model.get("base_url"), exceptions, &settings)
+        .await
+        .map_err(|_| invalid())?;
+    if target.origin != prepared.origin || target.fingerprint() != prepared.ca_sha256 {
+        return Err(cloning::unavailable());
+    }
+    let reference = sqlx::query(
+        "SELECT version,language,file_sha256,transcript,duration_ms
+         FROM reference_voices WHERE id=? AND owner_id=?",
+    )
+    .bind(&prepared.reference_id)
+    .bind(owner)
+    .fetch_optional(&mut *c)
+    .await
+    .map_err(internal)?
+    .ok_or_else(crate::reference_voices::reference_missing)?;
+    let reference_version: i64 = reference.get("version");
+    if reference_version != prepared.reference_version {
+        return Err(ApiError::new(
+            StatusCode::PRECONDITION_FAILED,
+            "VERSION_MISMATCH",
+            "参考声音已更新，请重新选择。",
+            RequestId,
+        ));
+    }
+    let language: &str = reference.get("language");
+    let transcript: &str = reference.get("transcript");
+    let duration: i64 = reference.get("duration_ms");
+    if language != "zh" || !(3000..=30000).contains(&duration) {
+        return Err(reference_ineligible());
+    }
+    let hash = crate::tts::worker::reference::content_hash(
+        reference.get("file_sha256"),
+        language,
+        transcript,
+    );
+    if hash != prepared.binding.reference_hash || transcript != prepared.transcript {
+        return Err(ApiError::new(
+            StatusCode::PRECONDITION_FAILED,
+            "VERSION_MISMATCH",
+            "参考声音已更新，请重新选择。",
+            RequestId,
+        ));
+    }
+    let data = provider::inspect(
+        c,
+        owner,
+        &prepared.model_id,
+        &prepared.reference_id,
+        prepared.reference_version,
+        Some(&prepared.binding),
+    )
+    .await?;
+    if let Some(files) = files {
+        data.wav.load(files).await.map_err(|fault| match fault {
+            Fault::Missing => internal("reference recording unavailable"),
+            Fault::Damaged => invalid(),
+        })?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn factory_model_row(
     c: &mut SqliteConnection,
     model_id: &str,
@@ -416,20 +507,90 @@ pub(crate) async fn admit_prepared_at(
     rank: Option<i64>,
     initial_status: &str,
 ) -> Result<String, ApiError> {
-    let s = sqlx::query(
-        "SELECT b.id AS book_id,r.text,r.id AS revision_id FROM sections s
-        JOIN chapters c ON c.id=s.chapter_id JOIN books b ON b.id=c.book_id
-        JOIN section_revisions r ON r.id=s.current_revision_id AND r.section_id=s.id
-        WHERE s.id=? AND b.owner_id=? AND b.trashed_at_ms IS NULL AND (? IS NULL OR r.id=?)",
+    admit_prepared_inner(
+        c,
+        prepared,
+        owner,
+        section_id,
+        revision_id,
+        true,
+        readings,
+        breaks,
+        rank,
+        initial_status,
     )
-    .bind(section_id)
-    .bind(owner)
-    .bind(revision_id)
-    .bind(revision_id)
-    .fetch_optional(&mut *c)
     .await
-    .map_err(internal)?
-    .ok_or_else(missing)?;
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn admit_prepared_frozen_at(
+    c: &mut SqliteConnection,
+    prepared: &Prepared,
+    owner: &str,
+    section_id: &str,
+    revision_id: &str,
+    rank: Option<i64>,
+    initial_status: &str,
+) -> Result<String, ApiError> {
+    admit_prepared_inner(
+        c,
+        prepared,
+        owner,
+        section_id,
+        Some(revision_id),
+        false,
+        vec![],
+        vec![],
+        rank,
+        initial_status,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn admit_prepared_inner(
+    c: &mut SqliteConnection,
+    prepared: &Prepared,
+    owner: &str,
+    section_id: &str,
+    revision_id: Option<&str>,
+    require_current: bool,
+    readings: Vec<Reading>,
+    breaks: Vec<Break>,
+    rank: Option<i64>,
+    initial_status: &str,
+) -> Result<String, ApiError> {
+    let s = if require_current {
+        sqlx::query(
+            "SELECT b.id AS book_id,r.text,r.id AS revision_id FROM sections s
+            JOIN chapters c ON c.id=s.chapter_id JOIN books b ON b.id=c.book_id
+            JOIN section_revisions r ON r.id=s.current_revision_id AND r.section_id=s.id
+            WHERE s.id=? AND b.owner_id=? AND b.trashed_at_ms IS NULL AND (? IS NULL OR r.id=?)",
+        )
+        .bind(section_id)
+        .bind(owner)
+        .bind(revision_id)
+        .bind(revision_id)
+        .fetch_optional(&mut *c)
+        .await
+        .map_err(internal)?
+        .ok_or_else(missing)?
+    } else {
+        let rev = revision_id.ok_or_else(invalid)?;
+        sqlx::query(
+            "SELECT b.id AS book_id,r.text,r.id AS revision_id FROM sections s
+            JOIN chapters c ON c.id=s.chapter_id JOIN books b ON b.id=c.book_id
+            JOIN section_revisions r ON r.id=? AND r.section_id=s.id
+            WHERE s.id=? AND b.owner_id=? AND b.trashed_at_ms IS NULL",
+        )
+        .bind(rev)
+        .bind(section_id)
+        .bind(owner)
+        .fetch_optional(&mut *c)
+        .await
+        .map_err(internal)?
+        .ok_or_else(missing)?
+    };
     let text: String = s.get("text");
     let revision: String = s.get("revision_id");
     let readings_json = serde_json::to_string(&readings).map_err(internal)?;
