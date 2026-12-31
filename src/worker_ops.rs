@@ -17,6 +17,9 @@ const LOG_LINE_MAX_BYTES: usize = 1024;
 const LOG_POLL_TIMEOUT_MS: i32 = 50;
 const LOG_BLOCKED_COOLDOWN: Duration = Duration::from_millis(200);
 const LOG_FLUSH_TIMEOUT: Duration = Duration::from_millis(250);
+pub(crate) const WORKER_HEARTBEAT_PATH: &str = "/tmp/taleshelf-worker-heartbeat";
+const HEARTBEAT_MAX_BYTES: u64 = 32;
+const HEARTBEAT_ERROR_LOG_COOLDOWN: Duration = Duration::from_secs(60);
 
 /// 停机控制器。触发或释放时广播停机信号。
 pub(crate) struct ShutdownController {
@@ -140,46 +143,149 @@ pub(crate) fn install_worker_panic_hook() {
     }));
 }
 
+/// 非阻塞打开并校验心跳路径为普通文件且大小受限，拒绝符号链接、FIFO 及其他特殊文件。
+pub(crate) fn read_heartbeat_regular(path: &Path) -> io::Result<(std::fs::Metadata, Vec<u8>)> {
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?
+    };
+    #[cfg(not(unix))]
+    let file = {
+        let meta = std::fs::symlink_metadata(path)?;
+        if !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                WorkerOpError::ExpectedRegularFile,
+            ));
+        }
+        std::fs::File::open(path)?
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            WorkerOpError::ExpectedRegularFile,
+        ));
+    }
+    if meta.len() > HEARTBEAT_MAX_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "worker heartbeat too large",
+        ));
+    }
+    let mut buf = Vec::with_capacity(HEARTBEAT_MAX_BYTES as usize);
+    file.take(HEARTBEAT_MAX_BYTES + 1).read_to_end(&mut buf)?;
+    if buf.len() > HEARTBEAT_MAX_BYTES as usize {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "worker heartbeat too large",
+        ));
+    }
+    Ok((meta, buf))
+}
+
+/// 非阻塞写入当前进程 PID 到普通心跳文件：先以不截断、不跟随符号链接、非阻塞方式打开并验证
+/// 文件类型，再覆盖内容并修剪尾长，避免阻塞在无读者 FIFO 或破坏符号链接目标。
+pub(crate) fn write_own_heartbeat(path: &Path) -> io::Result<()> {
+    let own_pid = std::process::id().to_string();
+    write_heartbeat_regular(path, own_pid.as_bytes())
+}
+
+fn write_heartbeat_regular(path: &Path, payload: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    #[cfg(unix)]
+    let mut file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?
+    };
+    #[cfg(not(unix))]
+    let mut file = {
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            if !meta.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    WorkerOpError::ExpectedRegularFile,
+                ));
+            }
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?
+    };
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            WorkerOpError::ExpectedRegularFile,
+        ));
+    }
+    file.write_all(payload)?;
+    file.set_len(payload.len() as u64)?;
+    Ok(())
+}
+
+/// 带脱敏错误去重与限频的心跳写入器，避免心跳路径不可用时每次轮询无节制刷屏。
+#[derive(Clone, Default)]
+pub(crate) struct HeartbeatWriter {
+    last_error: Arc<Mutex<Option<(ErrorSummary, Instant)>>>,
+}
+
+impl HeartbeatWriter {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn touch(&self, path: &Path) {
+        self.touch_with_cooldown(path, HEARTBEAT_ERROR_LOG_COOLDOWN);
+    }
+
+    fn touch_with_cooldown(&self, path: &Path, cooldown: Duration) {
+        match write_own_heartbeat(path) {
+            Ok(()) => {
+                let mut guard = self.last_error.lock().unwrap_or_else(|e| e.into_inner());
+                *guard = None;
+            }
+            Err(err) => {
+                let summary = classify_error(&err);
+                let should_log = {
+                    let mut guard = self.last_error.lock().unwrap_or_else(|e| e.into_inner());
+                    let now = Instant::now();
+                    let emit = match guard.as_ref() {
+                        None => true,
+                        Some((prev, at)) => prev != &summary || now.duration_since(*at) >= cooldown,
+                    };
+                    if emit {
+                        *guard = Some((summary, now));
+                    }
+                    emit
+                };
+                if should_log {
+                    log_error("worker_heartbeat", None, &err);
+                }
+            }
+        }
+    }
+}
+
 /// 仅在心跳路径为普通文件且内容与当前进程 PID 完全一致时移除，
 /// 拒绝跟随符号链接、避免阻塞在特殊文件上，且不误删其他进程的心跳。
 pub(crate) fn remove_own_heartbeat(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let Ok(file) = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-        else {
-            return;
-        };
-        let Ok(meta) = file.metadata() else {
-            return;
-        };
-        if !meta.is_file() || meta.len() > 32 {
-            return;
-        }
-        let mut buf = Vec::with_capacity(32);
-        if file.take(33).read_to_end(&mut buf).is_err() {
-            return;
-        }
-        let own_pid = std::process::id().to_string();
-        if buf == own_pid.as_bytes() {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let Ok(meta) = std::fs::symlink_metadata(path) else {
-            return;
-        };
-        if !meta.is_file() || meta.len() > 32 {
-            return;
-        }
-        let own_pid = std::process::id().to_string();
-        if std::fs::read(path).is_ok_and(|buf| buf == own_pid.as_bytes()) {
-            let _ = std::fs::remove_file(path);
-        }
+    let Ok((_meta, buf)) = read_heartbeat_regular(path) else {
+        return;
+    };
+    let own_pid = std::process::id().to_string();
+    if buf == own_pid.as_bytes() {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -1463,23 +1569,59 @@ mod tests {
 
         // 2. Reproduce SQLx 0.8.6 cancellation after SQLite worker confirms BEGIN IMMEDIATE
         // while awaiting lock_handle(): conn.is_in_transaction() becomes true without a Transaction.
-        let mut entered_tx = false;
-        for wait_ms in [25, 50, 100, 200] {
-            let mut begin = conn.begin_with("BEGIN IMMEDIATE");
-            let mut cx = Context::from_waker(Waker::noop());
-            assert!(matches!(begin.as_mut().poll(&mut cx), Poll::Pending));
-            std::thread::sleep(Duration::from_millis(wait_ms));
-            // Second poll consumes the worker reply and parks in lock_handle() -> Pending.
-            let second = begin.as_mut().poll(&mut cx);
-            drop(second);
-            drop(begin);
-            if conn.is_in_transaction() {
-                entered_tx = true;
-                break;
+        struct SignalWaker {
+            woken: Mutex<bool>,
+            cv: Condvar,
+        }
+        impl std::task::Wake for SignalWaker {
+            fn wake(self: Arc<Self>) {
+                self.wake_by_ref();
+            }
+            fn wake_by_ref(self: &Arc<Self>) {
+                *self.woken.lock().unwrap() = true;
+                self.cv.notify_all();
             }
         }
+        impl SignalWaker {
+            fn new() -> Arc<Self> {
+                Arc::new(Self {
+                    woken: Mutex::new(false),
+                    cv: Condvar::new(),
+                })
+            }
+            fn wait_until(&self, deadline: Instant) -> bool {
+                let mut woken = self.woken.lock().unwrap();
+                while !*woken {
+                    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                        return false;
+                    };
+                    let (guard, timeout) = self.cv.wait_timeout(woken, remaining).unwrap();
+                    woken = guard;
+                    if timeout.timed_out() {
+                        return *woken;
+                    }
+                }
+                true
+            }
+        }
+
+        let signal = SignalWaker::new();
+        let waker = Waker::from(signal.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut begin = conn.begin_with("BEGIN IMMEDIATE");
+        assert!(matches!(begin.as_mut().poll(&mut cx), Poll::Pending));
         assert!(
-            entered_tx && conn.is_in_transaction(),
+            signal.wait_until(Instant::now() + Duration::from_secs(5)),
+            "timed out waiting for SQLite worker to complete BEGIN IMMEDIATE"
+        );
+        // Second poll consumes the worker reply and parks in lock_handle() -> Pending.
+        assert!(
+            matches!(begin.as_mut().poll(&mut cx), Poll::Pending),
+            "expected second poll to park in lock_handle() before Transaction creation"
+        );
+        drop(begin);
+        assert!(
+            conn.is_in_transaction(),
             "expected cancelled BEGIN IMMEDIATE to leave conn in_transaction=true"
         );
         drop(conn);
@@ -1918,6 +2060,143 @@ mod tests {
                 "remove_own_heartbeat must not block on a no-writer FIFO"
             );
             assert!(fifo.exists(), "FIFO must not be removed");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_heartbeat_and_writer_reject_special_files_without_blocking_or_spam() {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let own_pid = std::process::id().to_string();
+
+        // 1. Regular file creation and in-place overwrite with shorter content.
+        let regular = dir.path().join("regular_hb");
+        std::fs::write(&regular, "99999999999999999999").unwrap();
+        write_own_heartbeat(&regular).unwrap();
+        assert_eq!(std::fs::read_to_string(&regular).unwrap(), own_pid);
+
+        // 2. Symlink rejection leaves symlink and target untouched.
+        let sentinel_dir = dir.path().join("SENTINEL_HB_SECRET_DIR");
+        std::fs::create_dir(&sentinel_dir).unwrap();
+        let target = sentinel_dir.join("witness");
+        std::fs::write(&target, "unchanged").unwrap();
+        let link = sentinel_dir.join("heartbeat_link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(write_own_heartbeat(&link).is_err());
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "unchanged");
+
+        // 3. No-reader FIFO is rejected immediately without blocking.
+        let fifo = sentinel_dir.join("heartbeat_fifo");
+        let c_fifo = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+        let started = Instant::now();
+        assert!(write_own_heartbeat(&fifo).is_err());
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "write_own_heartbeat must not block on no-reader FIFO"
+        );
+
+        // 4. FIFO with an active non-blocking reader is also rejected before writing any bytes.
+        let mut reader = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+            .unwrap();
+        let err = write_own_heartbeat(&fifo).expect_err("FIFO with reader must be rejected");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        let mut buf = [0u8; 32];
+        match reader.read(&mut buf) {
+            Ok(0) => {}
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+            other => panic!("unexpected data written to FIFO: {other:?}"),
+        }
+        drop(reader);
+
+        // 5. HeartbeatWriter rate-limits identical errors, sanitizes paths, and resets on recovery.
+        let capture = test_capture::LogCapture::start();
+        let writer = HeartbeatWriter::new();
+        for _ in 0..5 {
+            writer.touch_with_cooldown(&link, Duration::from_secs(60));
+        }
+        let lines = capture.snapshot();
+        let hb_lines: Vec<_> = lines
+            .iter()
+            .filter(|l| l.contains("op=worker_heartbeat"))
+            .collect();
+        assert_eq!(
+            hb_lines.len(),
+            1,
+            "repeated identical heartbeat write failures must be throttled: {hb_lines:?}"
+        );
+        assert!(
+            !hb_lines[0].contains("SENTINEL_HB_SECRET_DIR")
+                && !hb_lines[0].contains("heartbeat_link"),
+            "heartbeat error log leaked path: {}",
+            hb_lines[0]
+        );
+        // Recovery resets throttle state so a subsequent failure logs again.
+        writer.touch_with_cooldown(&regular, Duration::from_secs(60));
+        writer.touch_with_cooldown(&link, Duration::from_secs(60));
+        let hb_lines_after: Vec<_> = capture
+            .snapshot()
+            .into_iter()
+            .filter(|l| l.contains("op=worker_heartbeat"))
+            .collect();
+        assert_eq!(hb_lines_after.len(), 2, "{hb_lines_after:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn single_thread_worker_with_fifo_or_symlink_heartbeat_shuts_down_promptly() {
+        for mode in ["fifo", "symlink"] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("app.sqlite");
+            crate::db::migrate(&db).await.unwrap();
+            let pool = crate::db::open_checked(&db).await.unwrap();
+            let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
+            let hb = dir.path().join("heartbeat");
+            let witness = dir.path().join("witness");
+            if mode == "fifo" {
+                let c_fifo = std::ffi::CString::new(hb.to_str().unwrap()).unwrap();
+                assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+            } else {
+                std::fs::write(&witness, "unchanged").unwrap();
+                std::os::unix::fs::symlink(&witness, &hb).unwrap();
+            }
+
+            let mut worker = crate::tts::worker::Worker::new(pool.clone(), media);
+            worker.backup_root = Some(dir.path().join("backups"));
+            worker.heartbeat_path = Some(hb.clone());
+            worker.shutdown_grace = Duration::from_secs(2);
+
+            let (controller, shutdown) = Shutdown::channel();
+            let handle = tokio::spawn(worker.run_until(1, shutdown));
+            tokio::time::sleep(Duration::from_millis(80)).await;
+
+            assert!(
+                crate::health::worker(&hb).is_err(),
+                "{mode}: health check must fail for non-regular heartbeat"
+            );
+
+            let started = Instant::now();
+            controller.trigger();
+            let outcome = tokio::time::timeout(Duration::from_secs(3), handle)
+                .await
+                .expect("single-thread worker hung on shutdown")
+                .unwrap();
+            assert!(outcome.clean && outcome.exit_success());
+            assert!(started.elapsed() < Duration::from_secs(2));
+
+            if mode == "fifo" {
+                assert!(hb.symlink_metadata().is_ok());
+            } else {
+                assert!(hb.symlink_metadata().unwrap().file_type().is_symlink());
+                assert_eq!(std::fs::read_to_string(&witness).unwrap(), "unchanged");
+            }
+            pool.close().await;
         }
     }
 

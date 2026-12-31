@@ -1,12 +1,14 @@
 #![cfg(target_os = "linux")]
 
 use std::{
+    ffi::CString,
     fs::{self, File},
     io::Read,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    os::unix::{fs::FileTypeExt, process::CommandExt},
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -16,10 +18,96 @@ const WORKER_HEARTBEAT_PATH: &str = "/tmp/taleshelf-worker-heartbeat";
 // so parallel test threads do not clobber each other's PID file.
 static WORKER_CLI_LOCK: Mutex<()> = Mutex::new(());
 
+struct HeartbeatPathGuard;
+
+impl HeartbeatPathGuard {
+    fn clear() {
+        if fs::symlink_metadata(WORKER_HEARTBEAT_PATH).is_ok() {
+            let _ = fs::remove_file(WORKER_HEARTBEAT_PATH);
+        }
+    }
+
+    fn new() -> Self {
+        Self::clear();
+        Self
+    }
+}
+
+impl Drop for HeartbeatPathGuard {
+    fn drop(&mut self) {
+        Self::clear();
+    }
+}
+
+fn run_health_worker_bounded(timeout: Duration) -> ExitStatus {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_taleshelf"))
+        .args(["health", "worker"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("failed to spawn taleshelf health worker");
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait().expect("try_wait failed") {
+            return status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("taleshelf health worker did not finish within {timeout:?}");
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+unsafe fn write_own_pid_to_heartbeat_pre_exec() -> std::io::Result<()> {
+    let mut pid = libc::getpid();
+    if pid <= 0 {
+        return Err(std::io::Error::from_raw_os_error(libc::EINVAL));
+    }
+    let mut digits = [0u8; 16];
+    let mut start = digits.len();
+    while pid > 0 {
+        start -= 1;
+        digits[start] = b'0' + (pid % 10) as u8;
+        pid /= 10;
+    }
+    let slice = &digits[start..];
+    let path = b"/tmp/taleshelf-worker-heartbeat\0";
+    let fd = libc::open(
+        path.as_ptr().cast::<libc::c_char>(),
+        libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        0o600,
+    );
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut off = 0;
+    while off < slice.len() {
+        let n = libc::write(
+            fd,
+            slice[off..].as_ptr().cast::<libc::c_void>(),
+            slice.len() - off,
+        );
+        if n < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            libc::close(fd);
+            return Err(err);
+        }
+        off += n as usize;
+    }
+    libc::close(fd);
+    Ok(())
+}
+
 struct WorkerChild {
     child: Child,
     pid: u32,
-    stderr_reader: Option<JoinHandle<Vec<u8>>>,
+    stderr_buf: Arc<Mutex<Vec<u8>>>,
+    stderr_reader: Option<JoinHandle<()>>,
     exited: bool,
 }
 
@@ -27,18 +115,56 @@ impl WorkerChild {
     fn spawn(cmd: &mut Command) -> Self {
         let mut child = cmd.spawn().expect("failed to spawn taleshelf worker");
         let pid = child.id();
+        let stderr_buf = Arc::new(Mutex::new(Vec::new()));
         let stderr_reader = child.stderr.take().map(|mut pipe| {
+            let buf = Arc::clone(&stderr_buf);
             std::thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = pipe.read_to_end(&mut buf);
-                buf
+                let mut chunk = [0u8; 1024];
+                loop {
+                    match pipe.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => buf
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .extend_from_slice(&chunk[..n]),
+                    }
+                }
             })
         });
         Self {
             child,
             pid,
+            stderr_buf,
             stderr_reader,
             exited: false,
+        }
+    }
+
+    fn wait_stderr_contains(&mut self, needle: &str, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            {
+                let buf = self.stderr_buf.lock().unwrap_or_else(|e| e.into_inner());
+                if String::from_utf8_lossy(&buf).contains(needle) {
+                    return;
+                }
+            }
+            if let Some(status) = self.child.try_wait().expect("try_wait failed") {
+                self.exited = true;
+                let stderr = self.take_stderr();
+                panic!(
+                    "worker exited before stderr contained `{needle}` (pid={}, status={status:?}): {}",
+                    self.pid,
+                    String::from_utf8_lossy(&stderr)
+                );
+            }
+            assert!(
+                Instant::now() < deadline,
+                "worker (pid={}) did not emit `{needle}` within {timeout:?}; stderr={}",
+                self.pid,
+                String::from_utf8_lossy(&self.stderr_buf.lock().unwrap_or_else(|e| e.into_inner()))
+            );
+            std::thread::sleep(Duration::from_millis(15));
         }
     }
 
@@ -98,10 +224,13 @@ impl WorkerChild {
     }
 
     fn take_stderr(&mut self) -> Vec<u8> {
-        self.stderr_reader
-            .take()
-            .and_then(|h| h.join().ok())
-            .unwrap_or_default()
+        if let Some(reader) = self.stderr_reader.take() {
+            let _ = reader.join();
+        }
+        self.stderr_buf
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 }
 
@@ -115,8 +244,9 @@ impl Drop for WorkerChild {
         if let Some(reader) = self.stderr_reader.take() {
             let _ = reader.join();
         }
-        if fs::read_to_string(WORKER_HEARTBEAT_PATH).ok().as_deref()
-            == Some(self.pid.to_string().as_str())
+        if fs::symlink_metadata(WORKER_HEARTBEAT_PATH).is_ok_and(|m| m.is_file())
+            && fs::read_to_string(WORKER_HEARTBEAT_PATH).ok().as_deref()
+                == Some(self.pid.to_string().as_str())
         {
             let _ = fs::remove_file(WORKER_HEARTBEAT_PATH);
         }
@@ -193,6 +323,8 @@ fn make_prefilled_blocking_pipe() -> (OwnedFd, OwnedFd) {
 
 #[test]
 fn worker_startup_invalid_slots_exits_nonzero_with_sanitized_stderr() {
+    let _guard = WORKER_CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _hb_guard = HeartbeatPathGuard::new();
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("app.sqlite");
     let media = dir.path().join("media");
@@ -230,6 +362,8 @@ fn worker_startup_invalid_slots_exits_nonzero_with_sanitized_stderr() {
 
 #[test]
 fn worker_startup_missing_db_exits_nonzero_with_sanitized_stderr() {
+    let _guard = WORKER_CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _hb_guard = HeartbeatPathGuard::new();
     let dir = tempfile::tempdir().unwrap();
     let sentinel_db = dir.path().join("SENTINEL_SECRET_DB_DIR/app.sqlite");
     let media = dir.path().join("media");
@@ -257,6 +391,7 @@ fn worker_startup_missing_db_exits_nonzero_with_sanitized_stderr() {
 #[test]
 fn worker_sigterm_and_sigint_exit_zero_with_structured_events() {
     let _guard = WORKER_CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _hb_guard = HeartbeatPathGuard::new();
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("app.sqlite");
     let media = dir.path().join("media");
@@ -275,6 +410,10 @@ fn worker_sigterm_and_sigint_exit_zero_with_structured_events() {
 
         let mut worker = WorkerChild::spawn(&mut cmd);
         worker.wait_ready_heartbeat(Duration::from_secs(15));
+        assert!(
+            run_health_worker_bounded(Duration::from_secs(3)).success(),
+            "{expected_name}: health worker must succeed for live worker heartbeat"
+        );
 
         let started = Instant::now();
         worker.send_signal(sig, expected_name);
@@ -310,6 +449,7 @@ fn worker_sigterm_and_sigint_exit_zero_with_structured_events() {
 #[test]
 fn worker_stderr_dev_full_signal_and_startup_exit_cleanly() {
     let _guard = WORKER_CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _hb_guard = HeartbeatPathGuard::new();
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("app.sqlite");
     let media = dir.path().join("media");
@@ -366,6 +506,7 @@ fn worker_stderr_dev_full_signal_and_startup_exit_cleanly() {
 #[test]
 fn worker_stderr_blocked_pipe_signal_and_startup_exit_cleanly() {
     let _guard = WORKER_CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _hb_guard = HeartbeatPathGuard::new();
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("app.sqlite");
     let media = dir.path().join("media");
@@ -435,4 +576,213 @@ fn worker_stderr_blocked_pipe_signal_and_startup_exit_cleanly() {
         0,
         "startup failure must not mutate O_NONBLOCK on inherited/shared stderr FD"
     );
+}
+
+#[test]
+fn worker_startup_clears_stale_own_pid_and_preserves_other_pid() {
+    let _guard = WORKER_CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _hb_guard = HeartbeatPathGuard::new();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("app.sqlite");
+    let media = dir.path().join("media");
+    let backups = dir.path().join("backups");
+    fs::create_dir_all(&media).unwrap();
+    migrate_temp_db(&db);
+
+    // 1. Invalid slots startup failure must already have cleared a stale same-PID heartbeat.
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_taleshelf"));
+    cmd.arg("worker")
+        .env("TALESHELF_DATABASE_PATH", &db)
+        .env("TALESHELF_MEDIA_ROOT", &media)
+        .env("TALESHELF_BACKUP_ROOT", &backups)
+        .env("TALESHELF_WORKER_SLOTS", "0")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    unsafe {
+        cmd.pre_exec(|| write_own_pid_to_heartbeat_pre_exec());
+    }
+    let mut worker = WorkerChild::spawn(&mut cmd);
+    let (status, _) = worker.wait_bounded(Duration::from_secs(5));
+    assert!(!status.success(), "invalid slots must fail");
+    assert!(
+        fs::symlink_metadata(WORKER_HEARTBEAT_PATH).is_err(),
+        "stale own-PID heartbeat must be cleared before config validation fails"
+    );
+
+    // 2. Startup failure must leave another PID's heartbeat untouched.
+    fs::write(WORKER_HEARTBEAT_PATH, "9999999").unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_taleshelf"));
+    cmd.arg("worker")
+        .env("TALESHELF_DATABASE_PATH", &db)
+        .env("TALESHELF_MEDIA_ROOT", &media)
+        .env("TALESHELF_BACKUP_ROOT", &backups)
+        .env("TALESHELF_WORKER_SLOTS", "0")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut worker = WorkerChild::spawn(&mut cmd);
+    let (status, _) = worker.wait_bounded(Duration::from_secs(5));
+    assert!(!status.success(), "invalid slots must fail");
+    assert_eq!(
+        fs::read_to_string(WORKER_HEARTBEAT_PATH).unwrap(),
+        "9999999",
+        "unrelated PID heartbeat must stay untouched"
+    );
+    HeartbeatPathGuard::clear();
+
+    // 3. Rapid restart reusing PID while media init lock is held must clear stale heartbeat
+    // before Files::open so health worker fails during init and passes once ready.
+    let lock_path = media.join(".tmp-init.lock");
+    let lock_file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap();
+    assert_eq!(
+        unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX) },
+        0
+    );
+    let canonical_lock = fs::canonicalize(&lock_path).unwrap();
+
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_taleshelf"));
+    cmd.arg("worker")
+        .env("TALESHELF_DATABASE_PATH", &db)
+        .env("TALESHELF_MEDIA_ROOT", &media)
+        .env("TALESHELF_BACKUP_ROOT", &backups)
+        .env("TALESHELF_WORKER_SLOTS", "1")
+        .env("TOKIO_WORKER_THREADS", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    unsafe {
+        cmd.pre_exec(|| write_own_pid_to_heartbeat_pre_exec());
+    }
+    let mut worker = WorkerChild::spawn(&mut cmd);
+    let lock_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let fd_dir = format!("/proc/{}/fd", worker.pid);
+        let reached_lock = fs::read_dir(&fd_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .any(|entry| fs::canonicalize(entry.path()).ok().as_ref() == Some(&canonical_lock));
+        if reached_lock {
+            break;
+        }
+        assert!(
+            worker.child.try_wait().unwrap().is_none(),
+            "worker exited before reaching media init lock"
+        );
+        assert!(
+            Instant::now() < lock_deadline,
+            "worker did not reach media/.tmp-init.lock within 5s"
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+
+    assert!(
+        fs::symlink_metadata(WORKER_HEARTBEAT_PATH).is_err(),
+        "stale own-PID heartbeat must already be removed while blocked in Files::open"
+    );
+    assert!(
+        !run_health_worker_bounded(Duration::from_secs(3)).success(),
+        "health worker must fail while worker is blocked in Files::open"
+    );
+
+    assert_eq!(
+        unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_UN) },
+        0
+    );
+    drop(lock_file);
+
+    worker.wait_ready_heartbeat(Duration::from_secs(10));
+    assert!(
+        run_health_worker_bounded(Duration::from_secs(3)).success(),
+        "health worker must succeed once worker finished startup"
+    );
+    worker.send_signal(libc::SIGTERM, "sigterm");
+    let (status, _) = worker.wait_bounded(Duration::from_secs(5));
+    assert_eq!(status.code(), Some(0));
+    assert!(fs::symlink_metadata(WORKER_HEARTBEAT_PATH).is_err());
+}
+
+#[test]
+fn worker_single_thread_rejects_fifo_and_symlink_heartbeat_without_hanging() {
+    let _guard = WORKER_CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _hb_guard = HeartbeatPathGuard::new();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("app.sqlite");
+    let media = dir.path().join("media");
+    let backups = dir.path().join("backups");
+    migrate_temp_db(&db);
+
+    for mode in ["fifo", "symlink"] {
+        HeartbeatPathGuard::clear();
+        let witness = dir.path().join(format!("witness-{mode}"));
+        if mode == "fifo" {
+            let c_path = CString::new(WORKER_HEARTBEAT_PATH).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        } else {
+            fs::write(&witness, "unchanged").unwrap();
+            std::os::unix::fs::symlink(&witness, WORKER_HEARTBEAT_PATH).unwrap();
+        }
+
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_taleshelf"));
+        cmd.arg("worker")
+            .env("TALESHELF_DATABASE_PATH", &db)
+            .env("TALESHELF_MEDIA_ROOT", &media)
+            .env("TALESHELF_BACKUP_ROOT", &backups)
+            .env("TALESHELF_WORKER_SLOTS", "1")
+            .env("TOKIO_WORKER_THREADS", "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+
+        let mut worker = WorkerChild::spawn(&mut cmd);
+        worker.wait_stderr_contains("worker_error op=worker_heartbeat", Duration::from_secs(10));
+
+        assert!(
+            !run_health_worker_bounded(Duration::from_secs(3)).success(),
+            "{mode}: health worker must fail non-blockingly"
+        );
+
+        let started = Instant::now();
+        worker.send_signal(libc::SIGTERM, "sigterm");
+        let (status, stderr) = worker.wait_bounded(Duration::from_secs(5));
+        assert_eq!(
+            status.code(),
+            Some(0),
+            "{mode}: single-thread worker must exit 0 on SIGTERM; stderr={stderr}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{mode}: shutdown took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            stderr.matches("worker_error op=worker_heartbeat").count(),
+            1,
+            "{mode}: expected deduplicated worker_heartbeat error on stderr, got: {stderr}"
+        );
+        assert!(
+            !stderr.contains(WORKER_HEARTBEAT_PATH)
+                && !stderr.contains(&witness.to_string_lossy().into_owned()),
+            "{mode}: heartbeat error log leaked path: {stderr}"
+        );
+
+        let meta = fs::symlink_metadata(WORKER_HEARTBEAT_PATH).unwrap();
+        if mode == "fifo" {
+            assert!(meta.file_type().is_fifo(), "FIFO must remain untouched");
+        } else {
+            assert!(
+                meta.file_type().is_symlink(),
+                "symlink must remain untouched"
+            );
+            assert_eq!(
+                fs::read_to_string(&witness).unwrap(),
+                "unchanged",
+                "symlink target content must remain unchanged"
+            );
+        }
+    }
 }

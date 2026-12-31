@@ -247,17 +247,18 @@ impl Worker {
             self.backup_root.clone().unwrap_or_else(crate::backup::root),
             self.heartbeat_path
                 .clone()
-                .unwrap_or_else(|| PathBuf::from("/tmp/taleshelf-worker-heartbeat")),
+                .unwrap_or_else(|| PathBuf::from(crate::worker_ops::WORKER_HEARTBEAT_PATH)),
         );
         #[cfg(not(test))]
         let (shutdown_grace, shutdown_abort_drain, backup_root, heartbeat_path) = (
             DEFAULT_SHUTDOWN_GRACE,
             DEFAULT_SHUTDOWN_ABORT_DRAIN,
             crate::backup::root(),
-            PathBuf::from("/tmp/taleshelf-worker-heartbeat"),
+            PathBuf::from(crate::worker_ops::WORKER_HEARTBEAT_PATH),
         );
 
         let (stop_controller, effective_shutdown) = Shutdown::channel();
+        let heartbeat_writer = crate::worker_ops::HeartbeatWriter::new();
         let mut tasks = tokio::task::JoinSet::new();
         let mut names: HashMap<tokio::task::Id, (&'static str, Option<usize>)> = HashMap::new();
         if let Some((name, fut)) = extra {
@@ -356,12 +357,13 @@ impl Worker {
         names.insert(handle.id(), ("tts_recover", None));
         let hb_path = heartbeat_path.clone();
         let hb_shutdown = effective_shutdown.clone();
+        let hb_writer = heartbeat_writer.clone();
         let handle = tasks.spawn(async move {
             loop {
                 if hb_shutdown.is_triggered() {
                     break;
                 }
-                let _ = std::fs::write(&hb_path, std::process::id().to_string());
+                hb_writer.touch(&hb_path);
                 if hb_shutdown.sleep(Duration::from_secs(5)).await {
                     break;
                 }
@@ -394,6 +396,7 @@ impl Worker {
         names.insert(handle.id(), ("tts_health", None));
         let cleanup_shutdown = effective_shutdown.clone();
         let cleanup_hb_path = heartbeat_path.clone();
+        let cleanup_hb_writer = heartbeat_writer;
         let handle = tasks.spawn(async move {
             loop {
                 if cleanup_shutdown.is_triggered() {
@@ -407,7 +410,7 @@ impl Worker {
                 if cleanup_shutdown.is_triggered() {
                     break;
                 }
-                let _ = std::fs::write(&cleanup_hb_path, std::process::id().to_string());
+                cleanup_hb_writer.touch(&cleanup_hb_path);
                 if cleanup_shutdown.sleep(Duration::from_secs(30)).await {
                     break;
                 }

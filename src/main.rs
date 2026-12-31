@@ -89,7 +89,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         }
         Some("health") => match args.get(1).map(String::as_str) {
             Some("api") => health::api().await?,
-            Some("worker") => health::worker(Path::new("/tmp/taleshelf-worker-heartbeat"))?,
+            Some("worker") => health::worker(Path::new(worker_ops::WORKER_HEARTBEAT_PATH))?,
             _ => return Err("unknown health target".into()),
         },
         _ => return Err("usage: taleshelf serve | worker | migrate | restore --archive <tar> --state <empty-dir> --media <empty-dir> | admin | health".into()),
@@ -156,6 +156,7 @@ fn main() -> std::process::ExitCode {
     }
     if command.as_deref() == Some("worker") {
         worker_ops::init_worker_logging();
+        worker_ops::remove_own_heartbeat(Path::new(worker_ops::WORKER_HEARTBEAT_PATH));
         let runtime = match tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
