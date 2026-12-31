@@ -749,6 +749,33 @@ fn worker_startup_clears_stale_own_pid_and_preserves_other_pid() {
 }
 
 #[test]
+fn restore_cli_preserves_directory_archive_error_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let media = dir.path().join("media");
+    fs::create_dir(&state).unwrap();
+    fs::create_dir(&media).unwrap();
+    let archive = dir.path().join("archive.tar");
+    fs::create_dir(&archive).unwrap();
+    fs::write(dir.path().join("archive.tar.sha256"), "0".repeat(64)).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_taleshelf"))
+        .arg("restore")
+        .arg("--archive")
+        .arg(&archive)
+        .arg("--state")
+        .arg(&state)
+        .arg("--media")
+        .arg(&media)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "Error: \"expected a regular file\"\n"
+    );
+}
+
+#[test]
 fn worker_single_thread_rejects_fifo_and_symlink_heartbeat_without_hanging() {
     let _guard = WORKER_CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _hb_guard = HeartbeatPathGuard::new();

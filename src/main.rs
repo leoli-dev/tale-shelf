@@ -48,7 +48,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
                 &option("--media")?,
             )
             .await
-            .map_err(|e| e as Box<dyn Error>)?;
+            .map_err(backup::restore_cli_error)?;
         }
         Some("serve") => {
             let pool = db::open_checked(&path)

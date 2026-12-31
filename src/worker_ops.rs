@@ -596,6 +596,8 @@ pub(crate) enum WorkerOpError {
     InvalidBackupName,
     InvalidScratchId,
     InvalidSnapshotPath,
+    InvalidSnapshotMediaPath,
+    InvalidSnapshotArtifactPath,
     ExpectedRegularFile,
 }
 
@@ -629,6 +631,8 @@ impl fmt::Display for WorkerOpError {
             Self::InvalidBackupName => f.write_str("invalid backup filename"),
             Self::InvalidScratchId => f.write_str("invalid backup scratch identity"),
             Self::InvalidSnapshotPath => f.write_str("invalid snapshot path"),
+            Self::InvalidSnapshotMediaPath => f.write_str("invalid snapshot media path"),
+            Self::InvalidSnapshotArtifactPath => f.write_str("invalid snapshot artifact path"),
             Self::ExpectedRegularFile => f.write_str("expected a regular file"),
         }
     }
@@ -801,7 +805,9 @@ pub(crate) fn classify_error(err: &(dyn StdError + 'static)) -> ErrorSummary {
                     ErrorSummary::simple("invalid_backup_name", None)
                 }
                 WorkerOpError::InvalidScratchId => ErrorSummary::simple("invalid_scratch_id", None),
-                WorkerOpError::InvalidSnapshotPath => {
+                WorkerOpError::InvalidSnapshotPath
+                | WorkerOpError::InvalidSnapshotMediaPath
+                | WorkerOpError::InvalidSnapshotArtifactPath => {
                     ErrorSummary::simple("invalid_snapshot_path", None)
                 }
                 WorkerOpError::ExpectedRegularFile => {
@@ -1081,7 +1087,7 @@ mod tests {
 
     #[test]
     fn io_wrapped_and_non_canonical_id_logs_never_leak_sentinels() {
-        let valid_id = uuid::Uuid::new_v4().to_string();
+        let valid_id = "0f1e2d3c-4b5a-4968-8712-3456789abcde".to_string();
         let io_sentinel = "SENTINEL_IO_SECRET_PATH=/srv/private/token.key";
         let io_err = io::Error::new(io::ErrorKind::PermissionDenied, io_sentinel);
         let line = format_error_line("backup_scratch_cleanup", Some(&valid_id), &io_err);

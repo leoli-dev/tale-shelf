@@ -382,6 +382,35 @@ async fn restore_rejects_nonempty_and_bad_hash() {
         .contains("SHA-256"));
     assert!(fs::read_dir(&state).unwrap().next().is_none());
 }
+#[test]
+fn restore_cli_preserves_fixed_validation_messages_and_sanitized_classification() {
+    for (err, expected) in [
+        (
+            WorkerOpError::ExpectedRegularFile,
+            "expected a regular file",
+        ),
+        (
+            WorkerOpError::InvalidSnapshotMediaPath,
+            "invalid snapshot media path",
+        ),
+        (
+            WorkerOpError::InvalidSnapshotArtifactPath,
+            "invalid snapshot artifact path",
+        ),
+    ] {
+        let boxed: Box<dyn std::error::Error + Send + Sync> = err.into();
+        let cli = restore_cli_error(boxed);
+        assert_eq!(format!("{cli:?}"), format!("{expected:?}"));
+    }
+    assert_eq!(
+        crate::worker_ops::classify_error(&WorkerOpError::ExpectedRegularFile).kind,
+        "expected_regular_file"
+    );
+    let media = crate::worker_ops::classify_error(&WorkerOpError::InvalidSnapshotMediaPath);
+    let artifact = crate::worker_ops::classify_error(&WorkerOpError::InvalidSnapshotArtifactPath);
+    assert_eq!(media.kind, "invalid_snapshot_path");
+    assert_eq!(media, artifact);
+}
 #[tokio::test]
 async fn restore_roundtrip() {
     let dir = tempfile::tempdir().unwrap();

@@ -229,7 +229,7 @@ async fn references(pool: &SqlitePool) -> Result<BTreeSet<String>> {
     }
     for p in &refs {
         if !media_path(p) {
-            return Err(WorkerOpError::InvalidSnapshotPath.into());
+            return Err(WorkerOpError::InvalidSnapshotMediaPath.into());
         }
     }
     let mut refs: BTreeSet<_> = refs.into_iter().collect();
@@ -241,7 +241,7 @@ async fn references(pool: &SqlitePool) -> Result<BTreeSet<String>> {
             for suffix in crate::audio::alignment::SUFFIXES {
                 let artifact = format!("{path}{suffix}");
                 if !media_path(&artifact) {
-                    return Err(WorkerOpError::InvalidSnapshotPath.into());
+                    return Err(WorkerOpError::InvalidSnapshotArtifactPath.into());
                 }
                 refs.insert(artifact);
             }
@@ -1070,6 +1070,33 @@ pub(crate) async fn restore(archive: &Path, state: &Path, media: &Path) -> Resul
         Ok(())
     })
     .await
+}
+/// Offline restore CLI keeps its historical fixed messages for these validation
+/// failures; worker diagnostics continue to use typed summaries.
+pub(crate) fn restore_cli_error(
+    err: Box<dyn std::error::Error + Send + Sync>,
+) -> Box<dyn std::error::Error> {
+    fn fixed_message(err: &(dyn std::error::Error + 'static)) -> Option<&'static str> {
+        let mut current = Some(err);
+        while let Some(e) = current {
+            match e.downcast_ref::<WorkerOpError>() {
+                Some(WorkerOpError::ExpectedRegularFile) => return Some("expected a regular file"),
+                Some(WorkerOpError::InvalidSnapshotMediaPath) => {
+                    return Some("invalid snapshot media path")
+                }
+                Some(WorkerOpError::InvalidSnapshotArtifactPath) => {
+                    return Some("invalid snapshot artifact path")
+                }
+                _ => {}
+            }
+            current = e.source();
+        }
+        None
+    }
+    match fixed_message(err.as_ref()) {
+        Some(message) => message.into(),
+        None => err,
+    }
 }
 async fn restore_with_finalizer(
     archive: &Path,
