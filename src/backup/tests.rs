@@ -2226,3 +2226,101 @@ fn backup_run_shutdown_on_dedicated_runtime_drop_has_no_tokio_panic() {
     // Dropping the runtime must complete cleanly without any Tokio timer panic.
     drop(runtime);
 }
+
+#[test]
+fn backup_regular_rejects_fifo_and_symlink_without_blocking() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real.bin");
+    fs::write(&real, b"hello").unwrap();
+    assert!(regular(&real).is_ok());
+
+    let link = dir.path().join("link.bin");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert!(
+        regular(&link).is_err(),
+        "regular() must not follow symlinks"
+    );
+
+    let fifo = dir.path().join("cover.fifo");
+    let c_fifo = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+    let started = std::time::Instant::now();
+    let err = regular(&fifo).expect_err("regular() must reject no-writer FIFO");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "regular() blocked on no-writer FIFO: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        err.downcast_ref::<WorkerOpError>()
+            .is_some_and(|e| matches!(e, WorkerOpError::ExpectedRegularFile)),
+        "expected ExpectedRegularFile, got: {err}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn backup_fifo_cover_fails_fast_without_blocking_or_holding_locks() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("app.sqlite");
+    crate::db::migrate(&db).await.unwrap();
+    let pool = crate::db::open_checked(&db).await.unwrap();
+    let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
+    seed(&pool, &media).await;
+
+    // Replace the synthetic cover with a no-writer FIFO.
+    let cover_path = media.resolve("covers/test.webp").unwrap();
+    fs::remove_file(&cover_path).unwrap();
+    let c_cover = std::ffi::CString::new(cover_path.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c_cover.as_ptr(), 0o600) }, 0);
+
+    let root = dir.path().join("backups");
+    let id = queue(&pool).await;
+    let started = std::time::Instant::now();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        tick(&pool, &media, &root),
+    )
+    .await
+    .expect("backup tick must not hang on a no-writer FIFO cover")
+    .unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+
+    let row = sqlx::query("SELECT status,error_message FROM backups WHERE id=?")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(row.get::<&str, _>("status"), "failed");
+    assert!(
+        row.get::<String, _>("error_message")
+            .contains("snapshot file missing or unsafe"),
+        "unexpected error_message: {}",
+        row.get::<String, _>("error_message")
+    );
+
+    // Locks must be released cleanly so subsequent backups succeed once fixed.
+    let worker_lock = media
+        .backup_worker_guard()
+        .unwrap()
+        .expect("backup worker lock must be released");
+    let media_lock = media
+        .deletion_guard()
+        .unwrap()
+        .expect("media snapshot lock must be released");
+    drop(media_lock);
+    drop(worker_lock);
+
+    fs::remove_file(&cover_path).unwrap();
+    media
+        .write_atomic("covers/test.webp", b"synthetic-cover-restored")
+        .unwrap();
+    let retry = queue(&pool).await;
+    tick(&pool, &media, &root).await.unwrap();
+    let status: String = sqlx::query_scalar("SELECT status FROM backups WHERE id=?")
+        .bind(&retry)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "ready");
+    pool.close().await;
+}

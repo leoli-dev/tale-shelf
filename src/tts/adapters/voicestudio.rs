@@ -702,9 +702,11 @@ pub(crate) async fn synthesize_packet(
         .filter(|k| body.get(*k).is_some())
         .collect::<Vec<_>>();
     let response = request(ctx, "v1/audio/speech", Some(body)).await?;
-    eprintln!("VoiceStudio submitted fields={fields:?} upstream_confirmed=false");
+    crate::worker_ops::log_raw(&format!(
+        "VoiceStudio submitted fields={fields:?} upstream_confirmed=false"
+    ));
     if let Some(record) = record {
-        eprintln!("VoiceStudio omnivoice submitted: {record}");
+        crate::worker_ops::log_raw(&format!("VoiceStudio omnivoice submitted: {record}"));
     }
     // A host reinstall or database reset can drop a lazily synced clone
     // profile. The worker invalidates the cached binding and re-registers

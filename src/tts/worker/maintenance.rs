@@ -166,10 +166,10 @@ impl Worker {
         // rendition/sidecar files are still on disk; without this the pass
         // looked identical to a fully successful cleanup ("looks all clear").
         if report.failed > 0 {
-            eprintln!(
+            crate::worker_ops::log_raw(&format!(
                 "file cleanup deferred: {} removed, {} failed and will retry",
                 report.removed, report.failed
-            );
+            ));
         }
         if shutdown.is_triggered() {
             return Ok(());

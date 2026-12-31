@@ -34,7 +34,7 @@ pub(crate) struct RunOutcome {
 }
 impl RunOutcome {
     pub(crate) fn exit_success(self) -> bool {
-        !self.abnormal_exit
+        self.clean && !self.abnormal_exit
     }
 }
 // Linux ENOSPC/EDQUOT and SQLite SQLITE_FULL. A failed write can
@@ -430,7 +430,7 @@ impl Worker {
                         record_task_exit(&mut names, res, false);
                         abnormal_exit = true;
                         stop_controller.trigger();
-                        let _ = std::fs::remove_file(&heartbeat_path);
+                        crate::worker_ops::remove_own_heartbeat(&heartbeat_path);
                     }
                     None => {
                         return RunOutcome {
@@ -478,10 +478,9 @@ impl Worker {
                 }
             }
         }
-        if abnormal_exit {
-            let _ = std::fs::remove_file(&heartbeat_path);
-        }
+        crate::worker_ops::remove_own_heartbeat(&heartbeat_path);
         log_shutdown_count("worker_shutdown_complete", tasks.len());
+        crate::worker_ops::flush_worker_logs();
         RunOutcome {
             clean,
             abnormal_exit,

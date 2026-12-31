@@ -1,8 +1,22 @@
 //! 后台进程停机协调与脱敏结构化日志。
 //! 所有错误日志只输出白名单类别、规范 UUID、SQLite 数字码和 I/O kind/errno，
 //! 不输出原始 Display/Debug、路径、凭据、响应正文、用户内容或 panic 载荷。
-use std::{error::Error as StdError, fmt, io, sync::LazyLock, time::Duration};
+use std::{
+    collections::VecDeque,
+    error::Error as StdError,
+    fmt,
+    io::{self, Read},
+    path::Path,
+    sync::{Arc, Condvar, LazyLock, Mutex, OnceLock},
+    time::{Duration, Instant},
+};
 use tokio::sync::watch;
+
+const LOG_QUEUE_MAX_LINES: usize = 256;
+const LOG_LINE_MAX_BYTES: usize = 1024;
+const LOG_POLL_TIMEOUT_MS: i32 = 50;
+const LOG_BLOCKED_COOLDOWN: Duration = Duration::from_millis(200);
+const LOG_FLUSH_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// 停机控制器。触发或释放时广播停机信号。
 pub(crate) struct ShutdownController {
@@ -110,15 +124,327 @@ pub(crate) fn shutdown_io_error() -> io::Error {
     io::Error::other(ShutdownInterrupted)
 }
 
+/// 仅对实际 `taleshelf worker` 进程初始化有界非阻塞 stderr 日志线程与脱敏 panic hook。
+/// 非 worker 命令不调用此入口，保持原有行为不变。
+pub(crate) fn init_worker_logging() {
+    install_worker_panic_hook();
+    init_worker_stderr();
+}
+
 /// 仅对实际 `taleshelf worker` 进程安装固定安全摘要的 panic hook，
 /// 在 Tokio 捕获前阻止默认 hook 将源码位置与任意 panic 载荷写入 stderr。
 pub(crate) fn install_worker_panic_hook() {
     std::panic::set_hook(Box::new(|_| {
-        let _ = io::Write::write_all(
-            &mut io::stderr(),
-            b"worker_event op=worker_panic reason=panic\n",
-        );
+        emit_worker_line("worker_event op=worker_panic reason=panic");
+        flush_worker_logs_timeout(Duration::from_millis(50));
     }));
+}
+
+/// 仅在心跳路径为普通文件且内容与当前进程 PID 完全一致时移除，
+/// 拒绝跟随符号链接、避免阻塞在特殊文件上，且不误删其他进程的心跳。
+pub(crate) fn remove_own_heartbeat(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let Ok(file) = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+        else {
+            return;
+        };
+        let Ok(meta) = file.metadata() else {
+            return;
+        };
+        if !meta.is_file() || meta.len() > 32 {
+            return;
+        }
+        let mut buf = Vec::with_capacity(32);
+        if file.take(33).read_to_end(&mut buf).is_err() {
+            return;
+        }
+        let own_pid = std::process::id().to_string();
+        if buf == own_pid.as_bytes() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return;
+        };
+        if !meta.is_file() || meta.len() > 32 {
+            return;
+        }
+        let own_pid = std::process::id().to_string();
+        if std::fs::read(path).is_ok_and(|buf| buf == own_pid.as_bytes()) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+struct LogQueue {
+    lines: VecDeque<String>,
+    dropped: u64,
+    writing: bool,
+}
+
+struct WorkerLogger {
+    queue: Mutex<LogQueue>,
+    has_work: Condvar,
+    drained: Condvar,
+}
+
+static WORKER_LOGGER: OnceLock<Option<Arc<WorkerLogger>>> = OnceLock::new();
+
+fn init_worker_stderr() {
+    let _ = WORKER_LOGGER.get_or_init(|| {
+        let state = Arc::new(WorkerLogger {
+            queue: Mutex::new(LogQueue {
+                lines: VecDeque::with_capacity(64),
+                dropped: 0,
+                writing: false,
+            }),
+            has_work: Condvar::new(),
+            drained: Condvar::new(),
+        });
+        let worker_state = Arc::clone(&state);
+        match std::thread::Builder::new()
+            .name("worker-stderr".into())
+            .spawn(move || run_stderr_writer(worker_state))
+        {
+            Ok(_) => Some(state),
+            Err(_) => None,
+        }
+    });
+}
+
+fn format_bounded_line(line: &str) -> String {
+    let max_payload = LOG_LINE_MAX_BYTES - 1;
+    let payload = if line.len() <= max_payload {
+        line
+    } else {
+        let mut end = max_payload;
+        while end > 0 && !line.is_char_boundary(end) {
+            end -= 1;
+        }
+        &line[..end]
+    };
+    let mut out = String::with_capacity(payload.len() + 1);
+    out.push_str(payload);
+    out.push('\n');
+    out
+}
+
+enum WriteStatus {
+    Ok,
+    Blocked,
+    Error,
+}
+
+#[cfg(unix)]
+fn write_stderr_bounded(mut bytes: &[u8], timeout_ms: i32) -> WriteStatus {
+    let deadline =
+        (timeout_ms > 0).then(|| Instant::now() + Duration::from_millis(timeout_ms as u64));
+    let mut zero_timeout_eintr = 0usize;
+    while !bytes.is_empty() {
+        let wait_ms = match deadline {
+            Some(dl) => dl
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(i32::MAX as u128) as i32,
+            None => 0,
+        };
+        let mut pfd = libc::pollfd {
+            fd: libc::STDERR_FILENO,
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        let rc = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
+        if rc == 0 {
+            return WriteStatus::Blocked;
+        }
+        if rc < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                if deadline.is_some_and(|dl| Instant::now() >= dl) {
+                    return WriteStatus::Blocked;
+                }
+                if deadline.is_none() {
+                    zero_timeout_eintr += 1;
+                    if zero_timeout_eintr >= 4 {
+                        return WriteStatus::Blocked;
+                    }
+                }
+                continue;
+            }
+            return WriteStatus::Error;
+        }
+        if (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+            return WriteStatus::Error;
+        }
+        if (pfd.revents & libc::POLLOUT) == 0 {
+            return WriteStatus::Blocked;
+        }
+        // 单次写入严格小于 Linux PIPE_BUF (4096)，且不改动继承/共享 FD 的 O_NONBLOCK 标志。
+        let chunk = &bytes[..bytes.len().min(LOG_LINE_MAX_BYTES)];
+        let written = unsafe {
+            libc::write(
+                libc::STDERR_FILENO,
+                chunk.as_ptr().cast::<libc::c_void>(),
+                chunk.len(),
+            )
+        };
+        if written > 0 {
+            bytes = &bytes[written as usize..];
+            continue;
+        }
+        if written == 0 {
+            return WriteStatus::Error;
+        }
+        match io::Error::last_os_error().kind() {
+            io::ErrorKind::Interrupted => {
+                if deadline.is_some_and(|dl| Instant::now() >= dl) {
+                    return WriteStatus::Blocked;
+                }
+                if deadline.is_none() {
+                    zero_timeout_eintr += 1;
+                    if zero_timeout_eintr >= 4 {
+                        return WriteStatus::Blocked;
+                    }
+                }
+            }
+            io::ErrorKind::WouldBlock => return WriteStatus::Blocked,
+            _ => return WriteStatus::Error,
+        }
+    }
+    WriteStatus::Ok
+}
+
+#[cfg(not(unix))]
+fn write_stderr_bounded(bytes: &[u8], _timeout_ms: i32) -> WriteStatus {
+    match io::Write::write_all(&mut io::stderr(), bytes) {
+        Ok(()) => WriteStatus::Ok,
+        Err(_) => WriteStatus::Error,
+    }
+}
+
+fn run_stderr_writer(state: Arc<WorkerLogger>) {
+    let mut blocked_until: Option<Instant> = None;
+    loop {
+        let (line, pending_dropped) = {
+            let mut q = state.queue.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(line) = q.lines.pop_front() {
+                    q.writing = true;
+                    let dropped = if blocked_until.is_none_or(|until| Instant::now() >= until) {
+                        std::mem::take(&mut q.dropped)
+                    } else {
+                        0
+                    };
+                    break (line, dropped);
+                }
+                if q.writing {
+                    q.writing = false;
+                    state.drained.notify_all();
+                }
+                q = state.has_work.wait(q).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+
+        let timeout_ms = if blocked_until.is_some_and(|until| Instant::now() < until) {
+            0
+        } else {
+            LOG_POLL_TIMEOUT_MS
+        };
+
+        let mut blocked = false;
+        let mut restored_dropped = 0u64;
+        if pending_dropped > 0 {
+            let notice = format!("worker_event op=worker_log_dropped dropped={pending_dropped}\n");
+            match write_stderr_bounded(notice.as_bytes(), timeout_ms) {
+                WriteStatus::Ok => {}
+                WriteStatus::Blocked => {
+                    blocked = true;
+                    restored_dropped = pending_dropped;
+                }
+                WriteStatus::Error => {}
+            }
+        }
+        if !blocked
+            && matches!(
+                write_stderr_bounded(line.as_bytes(), timeout_ms),
+                WriteStatus::Blocked
+            )
+        {
+            blocked = true;
+        }
+
+        if blocked {
+            blocked_until = Some(Instant::now() + LOG_BLOCKED_COOLDOWN);
+            let mut q = state.queue.lock().unwrap_or_else(|e| e.into_inner());
+            let backlog = q.lines.len() as u64;
+            q.lines.clear();
+            q.dropped = q
+                .dropped
+                .saturating_add(restored_dropped)
+                .saturating_add(1)
+                .saturating_add(backlog);
+            q.writing = false;
+            state.drained.notify_all();
+        } else {
+            blocked_until = None;
+            let mut q = state.queue.lock().unwrap_or_else(|e| e.into_inner());
+            if q.lines.is_empty() {
+                q.writing = false;
+                state.drained.notify_all();
+            }
+        }
+    }
+}
+
+fn emit_worker_line(line: &str) {
+    let formatted = format_bounded_line(line);
+    if let Some(logger) = WORKER_LOGGER.get().and_then(Option::as_ref) {
+        let mut q = logger.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if q.lines.len() >= LOG_QUEUE_MAX_LINES {
+            q.lines.pop_front();
+            q.dropped = q.dropped.saturating_add(1);
+        }
+        q.lines.push_back(formatted);
+        logger.has_work.notify_one();
+    } else {
+        let _ = write_stderr_bounded(formatted.as_bytes(), LOG_POLL_TIMEOUT_MS);
+    }
+}
+
+pub(crate) fn flush_worker_logs() {
+    flush_worker_logs_timeout(LOG_FLUSH_TIMEOUT);
+}
+
+pub(crate) fn flush_worker_logs_timeout(timeout: Duration) {
+    let Some(logger) = WORKER_LOGGER.get().and_then(Option::as_ref) else {
+        return;
+    };
+    let deadline = Instant::now() + timeout;
+    let mut q = logger.queue.lock().unwrap_or_else(|e| e.into_inner());
+    while !q.lines.is_empty() || q.writing {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        let (guard, waited) = logger
+            .drained
+            .wait_timeout(q, remaining)
+            .unwrap_or_else(|e| e.into_inner());
+        q = guard;
+        if waited.timed_out() {
+            break;
+        }
+    }
+}
+
+/// 供 worker 可达的既有诊断输出复用，保证不抛错、不阻塞停机且有界。
+pub(crate) fn log_raw(line: &str) {
+    emit_worker_line(line);
 }
 
 /// 供维护、备份与清理路径使用的结构化内部错误，避免过早字符串化丢失类别。
@@ -556,7 +882,7 @@ pub(crate) fn log_shutdown_count(op: &'static str, remaining: usize) {
 }
 
 fn emit(line: &str) {
-    eprintln!("{line}");
+    emit_worker_line(line);
     #[cfg(test)]
     test_capture::record(line);
 }
@@ -1073,6 +1399,67 @@ mod tests {
             .await
             .expect("normal release must reuse the same SQLite connection");
         assert_eq!(marker, 42);
+        drop(conn);
+
+        // 1b. Dropping normal read transactions (Transaction::drop queues async Rollback)
+        // must wait via ping() before checking is_in_transaction() and reuse the connection
+        // with zero rebuilds.
+        for _ in 0..100 {
+            let mut c = pool.acquire().await.unwrap();
+            let marker: i64 = sqlx::query_scalar("SELECT x FROM temp.conn_marker")
+                .fetch_one(&mut *c)
+                .await
+                .expect("normal dropped read transaction must not discard clean connection");
+            assert_eq!(marker, 42);
+            let mut tx = c.begin().await.unwrap();
+            let _: i64 = sqlx::query_scalar("SELECT count(*) FROM sample")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            drop(tx);
+            drop(c);
+        }
+
+        // Also verify with the real app pool (max_connections - 1 pinned -> 1 available).
+        let app_db = dir.path().join("app_pool.sqlite");
+        crate::db::migrate(&app_db).await.unwrap();
+        let app_pool = crate::db::open_checked(&app_db).await.unwrap();
+        let mut pinned = Vec::new();
+        for _ in 1..app_pool.options().get_max_connections() {
+            pinned.push(app_pool.acquire().await.unwrap());
+        }
+        let mut rebuilds = 0usize;
+        for _ in 0..100 {
+            let mut c = app_pool.acquire().await.unwrap();
+            let present: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_temp_master WHERE type='table' AND name='keep_marker')",
+            )
+            .fetch_one(&mut *c)
+            .await
+            .unwrap();
+            if !present {
+                sqlx::query("CREATE TEMP TABLE keep_marker(i INTEGER)")
+                    .execute(&mut *c)
+                    .await
+                    .unwrap();
+                rebuilds += 1;
+            }
+            let mut tx = c.begin().await.unwrap();
+            let _: i64 = sqlx::query_scalar("SELECT count(*) FROM system_settings")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            drop(tx);
+            drop(c);
+        }
+        assert_eq!(
+            rebuilds, 1,
+            "app pool single connection should initialize TEMP marker once and never rebuild on drop(tx)"
+        );
+        drop(pinned);
+        app_pool.close().await;
+
+        let mut conn = pool.acquire().await.unwrap();
 
         // 2. Reproduce SQLx 0.8.6 cancellation after SQLite worker confirms BEGIN IMMEDIATE
         // while awaiting lock_handle(): conn.is_in_transaction() becomes true without a Transaction.
@@ -1488,5 +1875,310 @@ mod tests {
         assert!(line.contains("err_kind=sqlite"), "{line}");
         assert!(line.contains("sqlite_code=1811"), "{line}");
         assert!(!line.contains(&sentinel), "sentinel leaked: {line}");
+    }
+
+    #[test]
+    fn remove_own_heartbeat_removes_only_own_pid_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let own_hb = dir.path().join("own_hb");
+        std::fs::write(&own_hb, std::process::id().to_string()).unwrap();
+        remove_own_heartbeat(&own_hb);
+        assert!(!own_hb.exists(), "own PID heartbeat should be removed");
+
+        let other_hb = dir.path().join("other_hb");
+        let other_pid = std::process::id().saturating_add(1).to_string();
+        std::fs::write(&other_hb, &other_pid).unwrap();
+        remove_own_heartbeat(&other_hb);
+        assert!(
+            other_hb.exists(),
+            "heartbeat owned by another PID must never be removed"
+        );
+        assert_eq!(std::fs::read_to_string(&other_hb).unwrap(), other_pid);
+
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("target_hb");
+            std::fs::write(&target, std::process::id().to_string()).unwrap();
+            let link = dir.path().join("link_hb");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            remove_own_heartbeat(&link);
+            assert!(
+                link.symlink_metadata().is_ok(),
+                "symlink must not be removed"
+            );
+            assert!(target.exists(), "symlink target must not be removed");
+
+            let fifo = dir.path().join("fifo_hb");
+            let c_fifo = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+            let started = Instant::now();
+            remove_own_heartbeat(&fifo);
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "remove_own_heartbeat must not block on a no-writer FIFO"
+            );
+            assert!(fifo.exists(), "FIFO must not be removed");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn worker_unclean_drain_exits_nonzero_and_clears_heartbeat() {
+        assert!(!crate::tts::worker::RunOutcome {
+            clean: false,
+            abnormal_exit: false,
+        }
+        .exit_success());
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("app.sqlite");
+        crate::db::migrate(&db).await.unwrap();
+        let pool = crate::db::open_checked(&db).await.unwrap();
+        let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
+        let heartbeat_path = dir.path().join("heartbeat");
+        std::fs::write(&heartbeat_path, std::process::id().to_string()).unwrap();
+
+        let mut worker = crate::tts::worker::Worker::new(pool.clone(), media.clone());
+        worker.backup_root = Some(dir.path().join("backups"));
+        worker.heartbeat_path = Some(heartbeat_path.clone());
+        worker.shutdown_grace = Duration::from_millis(50);
+        worker.shutdown_abort_drain = Duration::from_millis(80);
+
+        let block_gate = Arc::new(crate::tts::worker::TestGate::new());
+        block_gate.arm();
+        let _release = ReleaseGateOnDrop(block_gate.clone());
+        let task_gate = block_gate.clone();
+
+        let (controller, shutdown) = Shutdown::channel();
+        let handle = tokio::spawn(worker.run_until_with_test_task(
+            1,
+            shutdown,
+            "injected_uninterruptible_poll",
+            async move {
+                // Block synchronously inside poll() so abort_all() cannot reclaim
+                // the task before shutdown_abort_drain expires.
+                task_gate.pause_blocking();
+            },
+        ));
+        tokio::time::timeout(Duration::from_secs(3), block_gate.entered())
+            .await
+            .expect("injected task should enter blocking poll");
+        controller.trigger();
+        let outcome = tokio::time::timeout(Duration::from_secs(3), handle)
+            .await
+            .expect("worker should finish after abort drain deadline")
+            .unwrap();
+        block_gate.release();
+
+        assert!(
+            !outcome.clean,
+            "timed-out abort drain must mark clean=false"
+        );
+        assert!(
+            !outcome.exit_success(),
+            "clean=false must not report exit success"
+        );
+        assert!(
+            !heartbeat_path.exists(),
+            "unclean shutdown must still clear own heartbeat"
+        );
+        pool.close().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn worker_timer_drop_during_panic_with_dev_full_stderr_does_not_abort() {
+        let dev_full = std::fs::File::options()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "worker_ops::tests::worker_timer_drop_dev_full_subprocess_helper",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("TALESHELF_TTS_TIMINGS", "1")
+            .stderr(std::process::Stdio::from(dev_full))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "Timer::drop during panic unwind with stderr=/dev/full must not abort: status={:?}",
+            output.status
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[ignore]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn worker_timer_drop_dev_full_subprocess_helper() {
+        init_worker_logging();
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("app.sqlite");
+        crate::db::migrate(&db).await.unwrap();
+        let pool = crate::db::open_checked(&db).await.unwrap();
+        let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
+        let worker = crate::tts::worker::Worker::new(pool.clone(), media);
+        let id = uuid::Uuid::new_v4().to_string();
+        worker.test_timer_drop_during_unwind(&id);
+        flush_worker_logs();
+        pool.close().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn worker_logger_blocked_pipe_drops_bounded_and_reports_recovery() {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+        let mut pipe_fds = [0 as libc::c_int; 2];
+        assert_eq!(
+            unsafe { libc::pipe2(pipe_fds.as_mut_ptr(), libc::O_CLOEXEC) },
+            0
+        );
+        let read_end = unsafe { OwnedFd::from_raw_fd(pipe_fds[0]) };
+        let write_end = unsafe { OwnedFd::from_raw_fd(pipe_fds[1]) };
+
+        let orig_flags = unsafe { libc::fcntl(write_end.as_raw_fd(), libc::F_GETFL) };
+        assert!(orig_flags >= 0);
+        assert_eq!(
+            unsafe {
+                libc::fcntl(
+                    write_end.as_raw_fd(),
+                    libc::F_SETFL,
+                    orig_flags | libc::O_NONBLOCK,
+                )
+            },
+            0
+        );
+        let fill = [b'Z'; 4096];
+        loop {
+            let n = unsafe {
+                libc::write(
+                    write_end.as_raw_fd(),
+                    fill.as_ptr().cast::<libc::c_void>(),
+                    fill.len(),
+                )
+            };
+            if n <= 0 {
+                break;
+            }
+        }
+        assert_eq!(
+            unsafe {
+                libc::fcntl(
+                    write_end.as_raw_fd(),
+                    libc::F_SETFL,
+                    orig_flags & !libc::O_NONBLOCK,
+                )
+            },
+            0
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let ready_file = dir.path().join("burst_done");
+        let drained_file = dir.path().join("pipe_drained");
+        let child_stderr = write_end.try_clone().unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "worker_ops::tests::worker_logger_blocked_pipe_subprocess_helper",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("TALESHELF_TEST_BURST_DONE", &ready_file)
+            .env("TALESHELF_TEST_PIPE_DRAINED", &drained_file)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::from(child_stderr))
+            .spawn()
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready_file.exists() {
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("logger helper exited early: {status:?}");
+            }
+            assert!(Instant::now() < deadline, "logger burst blocked");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        // Drain the prefilled bytes from the pipe while keeping it open, then signal child.
+        let mut read_file = std::fs::File::from(read_end);
+        let read_flags = unsafe { libc::fcntl(read_file.as_raw_fd(), libc::F_GETFL) };
+        assert_eq!(
+            unsafe {
+                libc::fcntl(
+                    read_file.as_raw_fd(),
+                    libc::F_SETFL,
+                    read_flags | libc::O_NONBLOCK,
+                )
+            },
+            0
+        );
+        let mut trash = [0u8; 4096];
+        loop {
+            match read_file.read(&mut trash) {
+                Ok(0) => break,
+                Ok(_) => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => panic!("drain read failed: {e}"),
+            }
+        }
+        assert_eq!(
+            unsafe {
+                libc::fcntl(
+                    read_file.as_raw_fd(),
+                    libc::F_SETFL,
+                    read_flags & !libc::O_NONBLOCK,
+                )
+            },
+            0
+        );
+        std::fs::write(&drained_file, b"ok").unwrap();
+
+        let status = child.wait().unwrap();
+        assert!(status.success(), "logger helper failed: {status:?}");
+        let flags_after = unsafe { libc::fcntl(write_end.as_raw_fd(), libc::F_GETFL) };
+        assert_eq!(flags_after & libc::O_NONBLOCK, 0);
+        drop(write_end);
+
+        let mut recovered = String::new();
+        read_file.read_to_string(&mut recovered).unwrap();
+        assert!(
+            recovered.contains("worker_event op=worker_log_dropped dropped="),
+            "expected drop summary after pipe recovered, got: {recovered}"
+        );
+        assert!(
+            recovered.contains("worker_event op=worker_shutdown_complete remaining=0"),
+            "expected post-recovery line, got: {recovered}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[ignore]
+    #[test]
+    fn worker_logger_blocked_pipe_subprocess_helper() {
+        init_worker_logging();
+        let ready_file = std::env::var("TALESHELF_TEST_BURST_DONE").unwrap();
+        let drained_file = std::env::var("TALESHELF_TEST_PIPE_DRAINED").unwrap();
+
+        let started = Instant::now();
+        for i in 0..400usize {
+            log_shutdown_count("worker_shutdown_grace_elapsed", i);
+        }
+        // Enqueueing > LOG_QUEUE_MAX_LINES must stay non-blocking and bounded.
+        assert!(started.elapsed() < Duration::from_secs(1));
+        flush_worker_logs();
+        std::fs::write(&ready_file, b"ok").unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !Path::new(&drained_file).exists() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        // Wait past LOG_BLOCKED_COOLDOWN so writer re-probes and emits dropped summary.
+        std::thread::sleep(LOG_BLOCKED_COOLDOWN + Duration::from_millis(20));
+        log_shutdown_count("worker_shutdown_complete", 0);
+        flush_worker_logs();
     }
 }

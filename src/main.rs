@@ -118,16 +118,19 @@ async fn run_worker() -> Result<tts::worker::RunOutcome, Box<dyn Error + Send + 
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     let (controller, signal) = worker_ops::Shutdown::channel();
-    let signal_task = tokio::spawn(async move {
+    let mut signal_task = tokio::spawn(async move {
         let kind = tokio::select! {
             _ = int.recv() => "sigint",
             _ = term.recv() => "sigterm",
         };
-        worker_ops::log_shutdown_signal(kind);
         controller.trigger();
+        worker_ops::log_shutdown_signal(kind);
     });
     let worker = tts::worker::Worker::new(pool.clone(), std::sync::Arc::new(media));
-    let outcome = worker.run_until(slots, signal).await;
+    let outcome = worker.run_until(slots, signal.clone()).await;
+    if signal.is_triggered() {
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(100), &mut signal_task).await;
+    }
     signal_task.abort();
     if outcome.clean {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), pool.close()).await;
@@ -152,7 +155,7 @@ fn main() -> std::process::ExitCode {
         };
     }
     if command.as_deref() == Some("worker") {
-        worker_ops::install_worker_panic_hook();
+        worker_ops::init_worker_logging();
         let runtime = match tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -160,6 +163,7 @@ fn main() -> std::process::ExitCode {
             Ok(runtime) => runtime,
             Err(err) => {
                 worker_ops::log_error("worker_startup", None, &err);
+                worker_ops::flush_worker_logs();
                 return std::process::ExitCode::FAILURE;
             }
         };
@@ -167,7 +171,7 @@ fn main() -> std::process::ExitCode {
         // Fallback only for uninterruptible blocking syscalls; normal shutdown
         // has already joined every worker task before run_worker() returns.
         runtime.shutdown_timeout(std::time::Duration::from_secs(2));
-        return match result {
+        let exit = match result {
             Ok(outcome) if outcome.exit_success() => std::process::ExitCode::SUCCESS,
             Ok(_) => std::process::ExitCode::FAILURE,
             Err(err) => {
@@ -175,6 +179,8 @@ fn main() -> std::process::ExitCode {
                 std::process::ExitCode::FAILURE
             }
         };
+        worker_ops::flush_worker_logs();
+        return exit;
     }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

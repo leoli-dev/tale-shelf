@@ -9,11 +9,19 @@ pub(crate) static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub(crate) fn sqlite_pool_options(max_connections: u32) -> SqlitePoolOptions {
     // 取消自定义 BEGIN IMMEDIATE 时，SQLx 0.8.6 可能在 worker 已确认开启事务后才
-    // 在 lock_handle 处挂起并丢弃 Future。归还连接前检查内存事务深度，仅在残留未提交
-    // 事务时关闭丢弃，不影响正常无事务连接复用。
+    // 在 lock_handle 处挂起并丢弃 Future。普通 Transaction 析构时仅向 worker 排队
+    // 回滚，因此仅在 is_in_transaction() 为真时先 ping 等待已排队回滚处理完，再复查
+    // 事务深度，仅丢弃真实残留未提交事务的脏连接，避免误重建正常连接。
     SqlitePoolOptions::new()
         .max_connections(max_connections)
-        .after_release(|conn, _| Box::pin(async move { Ok(!conn.is_in_transaction()) }))
+        .after_release(|conn, _| {
+            Box::pin(async move {
+                if conn.is_in_transaction() {
+                    conn.ping().await?;
+                }
+                Ok(!conn.is_in_transaction())
+            })
+        })
 }
 async fn connect(path: &Path, create: bool) -> Result<SqlitePool> {
     Ok(sqlite_pool_options(4)
