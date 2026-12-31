@@ -217,6 +217,13 @@ async fn read_candidate(
     Ok((candidate, version, next_due))
 }
 
+async fn close_if_in_transaction(conn: sqlx::pool::PoolConnection<sqlx::Sqlite>) {
+    if sqlx::Connection::is_in_transaction(&*conn) {
+        let _ = conn.close().await;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn verify_and_claim(
     conn: &mut SqliteConnection,
     worker_id: &str,
@@ -224,6 +231,8 @@ async fn verify_and_claim(
     read_version: i64,
     allow_reorder: bool,
     shutdown: &Shutdown,
+    #[cfg(test)] before_write_gate: Option<&std::sync::Arc<super::TestGate>>,
+    #[cfg(test)] before_commit_gate: Option<&std::sync::Arc<super::TestGate>>,
 ) -> std::result::Result<Phase2Outcome, sqlx::Error> {
     if shutdown.is_triggered() {
         return Ok(Phase2Outcome::Shutdown);
@@ -259,6 +268,14 @@ async fn verify_and_claim(
             return Ok(Phase2Outcome::Reorder);
         }
     }
+    #[cfg(test)]
+    if let Some(gate) = before_write_gate {
+        gate.pause_async().await;
+    }
+    if shutdown.is_triggered() {
+        tx.rollback().await?;
+        return Ok(Phase2Outcome::Shutdown);
+    }
     // Keep pause intent through a read-only lease, including crash recovery.
     let updated = sqlx::query(CLAIM_UPDATE_SQL)
         .bind(worker_id)
@@ -270,6 +287,14 @@ async fn verify_and_claim(
     if updated.rows_affected() != 1 {
         tx.rollback().await?;
         return Ok(Phase2Outcome::Retry);
+    }
+    #[cfg(test)]
+    if let Some(gate) = before_commit_gate {
+        gate.pause_async().await;
+    }
+    if shutdown.is_triggered() {
+        tx.rollback().await?;
+        return Ok(Phase2Outcome::Shutdown);
     }
     tx.commit().await?;
     Ok(Phase2Outcome::Claimed)
@@ -285,7 +310,7 @@ impl Worker {
         self.claim_with_wait_until(&Shutdown::never()).await
     }
 
-    pub(in crate::tts) async fn claim_with_wait_until(
+    pub(crate) async fn claim_with_wait_until(
         &self,
         shutdown: &Shutdown,
     ) -> Result<(Option<String>, Duration)> {
@@ -318,13 +343,17 @@ impl Worker {
 
         for _ in 0..MAX_CLAIM_ATTEMPTS {
             if shutdown.is_triggered() {
+                close_if_in_transaction(conn).await;
                 return Ok((None, Duration::ZERO));
             }
             let read_now = now_ms();
             let horizon = read_now.saturating_add(IDLE_WAIT_MS);
             let (candidate, read_version, next_due) = tokio::select! {
                 biased;
-                _ = shutdown.cancelled() => return Ok((None, Duration::ZERO)),
+                _ = shutdown.cancelled() => {
+                    close_if_in_transaction(conn).await;
+                    return Ok((None, Duration::ZERO));
+                }
                 res = read_candidate(&mut conn, read_now, horizon) => res?,
             };
             let Some(candidate_id) = candidate else {
@@ -339,6 +368,7 @@ impl Worker {
                 gate.pause_async().await;
             }
             if shutdown.is_triggered() {
+                close_if_in_transaction(conn).await;
                 return Ok((None, Duration::ZERO));
             }
 
@@ -349,13 +379,20 @@ impl Worker {
                 read_version,
                 reorder_retries < MAX_REORDER_RETRIES,
                 shutdown,
+                #[cfg(test)]
+                self.claim_before_write_gate.as_ref(),
+                #[cfg(test)]
+                self.claim_before_commit_gate.as_ref(),
             )
             .await?
             {
                 Phase2Outcome::Claimed => return Ok((Some(candidate_id), Duration::ZERO)),
                 Phase2Outcome::Reorder => reorder_retries += 1,
                 Phase2Outcome::Retry => {}
-                Phase2Outcome::Shutdown => return Ok((None, Duration::ZERO)),
+                Phase2Outcome::Shutdown => {
+                    close_if_in_transaction(conn).await;
+                    return Ok((None, Duration::ZERO));
+                }
             }
         }
 

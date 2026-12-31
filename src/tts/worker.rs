@@ -27,6 +27,16 @@ type ExtraTask = (
     &'static str,
     std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
 );
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RunOutcome {
+    pub(crate) clean: bool,
+    pub(crate) abnormal_exit: bool,
+}
+impl RunOutcome {
+    pub(crate) fn exit_success(self) -> bool {
+        !self.abnormal_exit
+    }
+}
 // Linux ENOSPC/EDQUOT and SQLite SQLITE_FULL. A failed write can
 // follow a paid send. Keep the ledger intact for explicit recovery.
 fn storage_full(err: &(dyn std::error::Error + 'static)) -> bool {
@@ -58,6 +68,10 @@ pub struct Worker {
     pub stage_gate: Option<Arc<TestGate>>,
     #[cfg(test)]
     pub claim_gate: Option<Arc<TestGate>>,
+    #[cfg(test)]
+    pub claim_before_write_gate: Option<Arc<TestGate>>,
+    #[cfg(test)]
+    pub claim_before_commit_gate: Option<Arc<TestGate>>,
     #[cfg(test)]
     pub available_override: Option<Arc<std::sync::atomic::AtomicU64>>,
     #[cfg(test)]
@@ -107,8 +121,17 @@ impl TestGate {
         if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
             self.entered.notify_one();
             let mut done = self.released.lock().unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(15);
             while !*done {
-                done = self.cv.wait(done).unwrap();
+                let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now())
+                else {
+                    break;
+                };
+                let (guard, timeout) = self.cv.wait_timeout(done, remaining).unwrap();
+                done = guard;
+                if timeout.timed_out() {
+                    break;
+                }
             }
         }
     }
@@ -143,6 +166,10 @@ impl Worker {
             stage_gate: None,
             #[cfg(test)]
             claim_gate: None,
+            #[cfg(test)]
+            claim_before_write_gate: None,
+            #[cfg(test)]
+            claim_before_commit_gate: None,
             #[cfg(test)]
             available_override: None,
             #[cfg(test)]
@@ -190,7 +217,7 @@ impl Worker {
     pub async fn run(self, slots: usize) {
         let _ = self.run_until(slots, Shutdown::never()).await;
     }
-    pub(crate) async fn run_until(self, slots: usize, shutdown: Shutdown) -> bool {
+    pub(crate) async fn run_until(self, slots: usize, shutdown: Shutdown) -> RunOutcome {
         self.run_with_extra(slots, shutdown, None).await
     }
     #[cfg(test)]
@@ -200,7 +227,7 @@ impl Worker {
         shutdown: Shutdown,
         name: &'static str,
         task: F,
-    ) -> bool
+    ) -> RunOutcome
     where
         F: std::future::Future<Output = ()> + Send + 'static,
     {
@@ -212,7 +239,7 @@ impl Worker {
         slots: usize,
         shutdown: Shutdown,
         extra: Option<ExtraTask>,
-    ) -> bool {
+    ) -> RunOutcome {
         #[cfg(test)]
         let (shutdown_grace, shutdown_abort_drain, backup_root, heartbeat_path) = (
             self.shutdown_grace,
@@ -230,6 +257,7 @@ impl Worker {
             PathBuf::from("/tmp/taleshelf-worker-heartbeat"),
         );
 
+        let (stop_controller, effective_shutdown) = Shutdown::channel();
         let mut tasks = tokio::task::JoinSet::new();
         let mut names: HashMap<tokio::task::Id, (&'static str, Option<usize>)> = HashMap::new();
         if let Some((name, fut)) = extra {
@@ -240,7 +268,7 @@ impl Worker {
             self.pool.clone(),
             self.files.clone(),
             backup_root,
-            shutdown.clone(),
+            effective_shutdown.clone(),
         ));
         names.insert(handle.id(), ("backup", None));
         let handle = tasks.spawn(
@@ -250,13 +278,13 @@ impl Worker {
                 #[cfg(test)]
                 fail_marker_sync: false,
             }
-            .run_until(shutdown.clone()),
+            .run_until(effective_shutdown.clone()),
         );
         names.insert(handle.id(), ("alignment", None));
         for slot in 0..slots {
             let mut w = self.clone();
             w.id = format!("{}:{}", self.id, uuid::Uuid::new_v4());
-            let slot_shutdown = shutdown.clone();
+            let slot_shutdown = effective_shutdown.clone();
             let handle = tasks.spawn(async move {
                 loop {
                     if slot_shutdown.is_triggered() {
@@ -291,7 +319,7 @@ impl Worker {
             names.insert(handle.id(), ("tts_slot", Some(slot)));
         }
         let w = self.clone();
-        let fc_shutdown = shutdown.clone();
+        let fc_shutdown = effective_shutdown.clone();
         let handle = tasks.spawn(async move {
             loop {
                 if fc_shutdown.is_triggered() {
@@ -309,7 +337,7 @@ impl Worker {
         });
         names.insert(handle.id(), ("factory_cleanup", None));
         let w = self.clone();
-        let recover_shutdown = shutdown.clone();
+        let recover_shutdown = effective_shutdown.clone();
         let handle = tasks.spawn(async move {
             loop {
                 if recover_shutdown.is_triggered() {
@@ -327,7 +355,7 @@ impl Worker {
         });
         names.insert(handle.id(), ("tts_recover", None));
         let hb_path = heartbeat_path.clone();
-        let hb_shutdown = shutdown.clone();
+        let hb_shutdown = effective_shutdown.clone();
         let handle = tasks.spawn(async move {
             loop {
                 if hb_shutdown.is_triggered() {
@@ -341,7 +369,7 @@ impl Worker {
         });
         names.insert(handle.id(), ("heartbeat", None));
         let w = self.clone();
-        let health_shutdown = shutdown.clone();
+        let health_shutdown = effective_shutdown.clone();
         let handle = tasks.spawn(async move {
             loop {
                 if health_shutdown.is_triggered() {
@@ -364,8 +392,8 @@ impl Worker {
             }
         });
         names.insert(handle.id(), ("tts_health", None));
-        let cleanup_shutdown = shutdown.clone();
-        let cleanup_hb_path = heartbeat_path;
+        let cleanup_shutdown = effective_shutdown.clone();
+        let cleanup_hb_path = heartbeat_path.clone();
         let handle = tasks.spawn(async move {
             loop {
                 if cleanup_shutdown.is_triggered() {
@@ -387,14 +415,28 @@ impl Worker {
         });
         names.insert(handle.id(), ("tts_cleanup", None));
 
-        loop {
-            tokio::select! {
-                biased;
-                _ = shutdown.cancelled() => break,
-                joined = tasks.join_next_with_id() => {
-                    match joined {
-                        Some(res) => record_task_exit(&mut names, res, false),
-                        None => return true,
+        let mut abnormal_exit = false;
+        tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => {
+                stop_controller.trigger();
+            }
+            joined = tasks.join_next_with_id() => {
+                match joined {
+                    Some(res) => {
+                        // 正常停机信号尚未触发前，所有后台子任务均为常驻循环；
+                        // 任一子任务提前退出或 panic 均视为致命异常，立即停止新领取、
+                        // 停写并移除心跳，进入受控排空并返回非零退出状态。
+                        record_task_exit(&mut names, res, false);
+                        abnormal_exit = true;
+                        stop_controller.trigger();
+                        let _ = std::fs::remove_file(&heartbeat_path);
+                    }
+                    None => {
+                        return RunOutcome {
+                            clean: true,
+                            abnormal_exit,
+                        };
                     }
                 }
             }
@@ -404,7 +446,12 @@ impl Worker {
         let mut clean = true;
         while !tasks.is_empty() {
             match tokio::time::timeout_at(deadline, tasks.join_next_with_id()).await {
-                Ok(Some(res)) => record_task_exit(&mut names, res, true),
+                Ok(Some(res)) => {
+                    if matches!(&res, Err(err) if err.is_panic()) {
+                        abnormal_exit = true;
+                    }
+                    record_task_exit(&mut names, res, true);
+                }
                 Ok(None) => break,
                 Err(_) => {
                     log_shutdown_count("worker_shutdown_grace_elapsed", tasks.len());
@@ -414,7 +461,12 @@ impl Worker {
                         match tokio::time::timeout_at(abort_deadline, tasks.join_next_with_id())
                             .await
                         {
-                            Ok(Some(res)) => record_task_exit(&mut names, res, true),
+                            Ok(Some(res)) => {
+                                if matches!(&res, Err(err) if err.is_panic()) {
+                                    abnormal_exit = true;
+                                }
+                                record_task_exit(&mut names, res, true);
+                            }
                             Ok(None) => break,
                             Err(_) => {
                                 clean = false;
@@ -426,8 +478,14 @@ impl Worker {
                 }
             }
         }
+        if abnormal_exit {
+            let _ = std::fs::remove_file(&heartbeat_path);
+        }
         log_shutdown_count("worker_shutdown_complete", tasks.len());
-        clean
+        RunOutcome {
+            clean,
+            abnormal_exit,
+        }
     }
     // Called inside the same writer transaction as every publication or chunk mutation.
     async fn owned(

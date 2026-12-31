@@ -2,14 +2,21 @@ use fs2::FileExt;
 use sqlx::{
     migrate::Migrator,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
-    Row, SqlitePool,
+    Connection as _, Row, SqlitePool,
 };
 use std::{path::Path, time::Duration};
 pub(crate) static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(crate) fn sqlite_pool_options(max_connections: u32) -> SqlitePoolOptions {
+    // 取消自定义 BEGIN IMMEDIATE 时，SQLx 0.8.6 可能在 worker 已确认开启事务后才
+    // 在 lock_handle 处挂起并丢弃 Future。归还连接前检查内存事务深度，仅在残留未提交
+    // 事务时关闭丢弃，不影响正常无事务连接复用。
+    SqlitePoolOptions::new()
+        .max_connections(max_connections)
+        .after_release(|conn, _| Box::pin(async move { Ok(!conn.is_in_transaction()) }))
+}
 async fn connect(path: &Path, create: bool) -> Result<SqlitePool> {
-    Ok(SqlitePoolOptions::new()
-        .max_connections(4)
+    Ok(sqlite_pool_options(4)
         .connect_with(
             SqliteConnectOptions::new()
                 .filename(path)

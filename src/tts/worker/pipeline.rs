@@ -83,7 +83,11 @@ impl Pipeline {
     pub fn water(&self, id: &str, done: i64, checked: i64, sending: bool) {
         if self.timings {
             let in_flight = done - checked + i64::from(sending);
-            eprintln!("TTS pipeline job={id} done={done} checked={checked} sending={sending} in_flight={in_flight}");
+            if let Some(valid_id) = crate::worker_ops::canonical_uuid(id) {
+                eprintln!("TTS pipeline job={valid_id} done={done} checked={checked} sending={sending} in_flight={in_flight}");
+            } else {
+                eprintln!("TTS pipeline done={done} checked={checked} sending={sending} in_flight={in_flight}");
+            }
         }
     }
 }
@@ -97,14 +101,24 @@ pub(super) struct Timer<'a> {
 }
 impl Drop for Timer<'_> {
     fn drop(&mut self) {
-        eprintln!(
-            "TTS pipeline job={} chunk={} attempt={} stage={} elapsed_ms={}",
-            self.id,
-            self.ordinal,
-            self.attempt,
-            self.name,
-            self.start.elapsed().as_millis()
-        );
+        if let Some(valid_id) = crate::worker_ops::canonical_uuid(self.id) {
+            eprintln!(
+                "TTS pipeline job={} chunk={} attempt={} stage={} elapsed_ms={}",
+                valid_id,
+                self.ordinal,
+                self.attempt,
+                self.name,
+                self.start.elapsed().as_millis()
+            );
+        } else {
+            eprintln!(
+                "TTS pipeline chunk={} attempt={} stage={} elapsed_ms={}",
+                self.ordinal,
+                self.attempt,
+                self.name,
+                self.start.elapsed().as_millis()
+            );
+        }
     }
 }
 
@@ -119,5 +133,9 @@ impl Worker {
         self.pipeline.double = double;
         self.pipeline.local_source = source;
         self.pipeline.measured = measured;
+    }
+
+    pub(crate) fn test_emit_pipeline_water(&self, id: &str) {
+        self.pipeline.water(id, 1, 0, true);
     }
 }

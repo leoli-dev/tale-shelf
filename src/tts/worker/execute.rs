@@ -706,7 +706,11 @@ impl Worker {
             };
             let packet = packet.as_ref();
             // No text, options, provider response or credentials belong in worker logs.
-            eprintln!("TTS synthesize: job={id} chunk={ordinal}");
+            if let Some(valid_id) = crate::worker_ops::canonical_uuid(id) {
+                eprintln!("TTS synthesize: job={valid_id} chunk={ordinal}");
+            } else {
+                eprintln!("TTS synthesize: chunk={ordinal}");
+            }
             let mut options = options.clone();
             if generation > 0 && adapters::voicestudio::native(kind.key(), j.get("model_key")) {
                 for (key, column) in [("seed", "repair_seed"), ("num_step", "repair_steps")] {

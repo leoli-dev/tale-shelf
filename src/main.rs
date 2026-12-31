@@ -75,40 +75,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
             .with_graceful_shutdown(shutdown())
             .await?;
         }
-        Some("worker") => {
-            let pool = db::open_checked(&path)
-                .await
-                .map_err(|e| e as Box<dyn Error>)?;
-            let media = files::Files::open(Path::new(
-                &env::var("TALESHELF_MEDIA_ROOT").unwrap_or_else(|_| "/data/media".into()),
-            ))?;
-            let slots = env::var("TALESHELF_WORKER_SLOTS")
-                .unwrap_or_else(|_| "2".into())
-                .parse::<usize>()?;
-            if !(1..=64).contains(&slots) {
-                return Err("worker slots must be between 1 and 64".into());
-            }
-            let mut term =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-            let mut int =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-            let (controller, signal) = worker_ops::Shutdown::channel();
-            let signal_task = tokio::spawn(async move {
-                let kind = tokio::select! {
-                    _ = int.recv() => "sigint",
-                    _ = term.recv() => "sigterm",
-                };
-                worker_ops::log_shutdown_signal(kind);
-                controller.trigger();
-            });
-            let worker = tts::worker::Worker::new(pool.clone(), std::sync::Arc::new(media));
-            let clean = worker.run_until(slots, signal).await;
-            signal_task.abort();
-            if clean {
-                let _ =
-                    tokio::time::timeout(std::time::Duration::from_secs(2), pool.close()).await;
-            }
-        }
+        Some("worker") => unreachable!("worker is handled by run_worker"),
         Some("admin") => {
             let pool = db::open_checked(&path)
                 .await
@@ -129,25 +96,101 @@ async fn run() -> Result<(), Box<dyn Error>> {
     }
     Ok(())
 }
+async fn run_worker() -> Result<tts::worker::RunOutcome, Box<dyn Error + Send + Sync>> {
+    let path = PathBuf::from(
+        env::var_os("TALESHELF_DATABASE_PATH").unwrap_or_else(|| "/data/state/app.sqlite".into()),
+    );
+    let media_root =
+        PathBuf::from(env::var_os("TALESHELF_MEDIA_ROOT").unwrap_or_else(|| "/data/media".into()));
+    let slots = match env::var("TALESHELF_WORKER_SLOTS") {
+        Ok(raw) => raw
+            .parse::<usize>()
+            .ok()
+            .filter(|s| (1..=64).contains(s))
+            .ok_or(worker_ops::WorkerOpError::InvalidWorkerSlots)?,
+        Err(env::VarError::NotPresent) => 2,
+        Err(env::VarError::NotUnicode(_)) => {
+            return Err(worker_ops::WorkerOpError::InvalidWorkerSlots.into());
+        }
+    };
+    let pool = db::open_checked(&path).await?;
+    let media = files::Files::open(&media_root)?;
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    let (controller, signal) = worker_ops::Shutdown::channel();
+    let signal_task = tokio::spawn(async move {
+        let kind = tokio::select! {
+            _ = int.recv() => "sigint",
+            _ = term.recv() => "sigterm",
+        };
+        worker_ops::log_shutdown_signal(kind);
+        controller.trigger();
+    });
+    let worker = tts::worker::Worker::new(pool.clone(), std::sync::Arc::new(media));
+    let outcome = worker.run_until(slots, signal).await;
+    signal_task.abort();
+    if outcome.clean {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), pool.close()).await;
+    }
+    Ok(outcome)
+}
 async fn shutdown() {
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .expect("signal handler");
     tokio::select! { _=tokio::signal::ctrl_c()=>{},_=term.recv()=>{} }
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
+fn main() -> std::process::ExitCode {
     let command = env::args().nth(1);
     if command.as_deref() == Some("internal-cover-decoder") {
-        return library::cover_decoder::child_main().map_err(Into::into);
+        return match library::cover_decoder::child_main() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("Error: {err:?}");
+                std::process::ExitCode::FAILURE
+            }
+        };
     }
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
-    let result = runtime.block_on(run());
     if command.as_deref() == Some("worker") {
+        worker_ops::install_worker_panic_hook();
+        let runtime = match tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(err) => {
+                worker_ops::log_error("worker_startup", None, &err);
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        let result = runtime.block_on(run_worker());
         // Fallback only for uninterruptible blocking syscalls; normal shutdown
-        // has already joined every worker task before run() returns.
+        // has already joined every worker task before run_worker() returns.
         runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+        return match result {
+            Ok(outcome) if outcome.exit_success() => std::process::ExitCode::SUCCESS,
+            Ok(_) => std::process::ExitCode::FAILURE,
+            Err(err) => {
+                worker_ops::log_error("worker_startup", None, err.as_ref());
+                std::process::ExitCode::FAILURE
+            }
+        };
     }
-    result
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            eprintln!("Error: {err:?}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(run()) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("Error: {err:?}");
+            std::process::ExitCode::FAILURE
+        }
+    }
 }

@@ -105,9 +105,26 @@ impl fmt::Display for ShutdownInterrupted {
 
 impl StdError for ShutdownInterrupted {}
 
+/// 使用非 `Interrupted` 的 I/O 错误包装停机中断，避免 `std::io::copy` 无限重试导致忙转。
+pub(crate) fn shutdown_io_error() -> io::Error {
+    io::Error::other(ShutdownInterrupted)
+}
+
+/// 仅对实际 `taleshelf worker` 进程安装固定安全摘要的 panic hook，
+/// 在 Tokio 捕获前阻止默认 hook 将源码位置与任意 panic 载荷写入 stderr。
+pub(crate) fn install_worker_panic_hook() {
+    std::panic::set_hook(Box::new(|_| {
+        let _ = io::Write::write_all(
+            &mut io::stderr(),
+            b"worker_event op=worker_panic reason=panic\n",
+        );
+    }));
+}
+
 /// 供维护、备份与清理路径使用的结构化内部错误，避免过早字符串化丢失类别。
 #[derive(Debug)]
 pub(crate) enum WorkerOpError {
+    InvalidWorkerSlots,
     BatchControl {
         code: &'static str,
     },
@@ -145,6 +162,7 @@ impl WorkerOpError {
 impl fmt::Display for WorkerOpError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidWorkerSlots => f.write_str("worker slots must be between 1 and 64"),
             Self::BatchControl { code } => write!(f, "batch control recovery failed: {code}"),
             Self::KeyringUnavailable => f.write_str("keyring unavailable"),
             Self::InvalidAudioEntry => f.write_str("invalid audio entry"),
@@ -290,6 +308,9 @@ pub(crate) fn classify_error(err: &(dyn StdError + 'static)) -> ErrorSummary {
     while let Some(e) = current {
         if let Some(op_err) = e.downcast_ref::<WorkerOpError>() {
             return match op_err {
+                WorkerOpError::InvalidWorkerSlots => {
+                    ErrorSummary::simple("invalid_config", Some("worker_slots"))
+                }
                 WorkerOpError::BatchControl { code } => {
                     ErrorSummary::simple("batch_control", Some(code))
                 }
@@ -706,8 +727,81 @@ mod tests {
         assert!(!line.contains(&sentinel), "sentinel leaked: {line}");
     }
 
+    struct ReleaseGateOnDrop(Arc<crate::tts::worker::TestGate>);
+    impl Drop for ReleaseGateOnDrop {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+
+    async fn seed_tts_job(pool: &sqlx::SqlitePool, job_id: &str) {
+        let user_id = uuid::Uuid::new_v4().to_string();
+        let book_id = uuid::Uuid::new_v4().to_string();
+        let chapter_id = uuid::Uuid::new_v4().to_string();
+        let section_id = uuid::Uuid::new_v4().to_string();
+        let rev_id = uuid::Uuid::new_v4().to_string();
+        let provider_id = uuid::Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO users(id,username,username_normalized,display_name,password_hash,role,created_at_ms,updated_at_ms) VALUES(?,'u1','u1','U1','x','admin',1,1)")
+            .bind(&user_id).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO books(id,owner_id,title,created_at_ms,updated_at_ms) VALUES(?,?,'Book',1,1)")
+            .bind(&book_id).bind(&user_id).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO chapters(id,book_id,title,position,created_at_ms,updated_at_ms) VALUES(?,?,'Ch',0,1,1)")
+            .bind(&chapter_id).bind(&book_id).execute(pool).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO sections(id,chapter_id,title,position,current_revision_id,created_at_ms,updated_at_ms) VALUES(?,?,'Sec',0,?,1,1)")
+            .bind(&section_id).bind(&chapter_id).bind(&rev_id).execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO section_revisions(id,section_id,number,text,char_count,sha256,origin,created_by,created_at_ms) VALUES(?,?,1,'合成测试文本',6,?,'paste',?,1)")
+            .bind(&rev_id).bind(&section_id).bind("a".repeat(64)).bind(&user_id).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        sqlx::query("INSERT INTO tts_providers(id,kind,label,base_url,max_concurrency,chunk_chars,request_timeout_s,created_at_ms,updated_at_ms) VALUES(?,'fake','Fake','internal:',1,100,60,1,1)")
+            .bind(&provider_id).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO tts_models(id,provider_id,model_key,display_name,capabilities_json,option_schema_json,created_at_ms,updated_at_ms) VALUES(?,?,'fake','Fake','{\"max_input_chars\":100,\"count_rule\":\"chars\",\"timestamps\":\"none\",\"languages\":[\"zh\"]}','[]',1,1)")
+            .bind(uuid::Uuid::new_v4().to_string()).bind(&provider_id).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO tts_jobs(id,owner_id,kind,book_id,section_id,section_revision_id,provider_id,model_key,voice_key,options_json,status,queue_rank,created_at_ms,updated_at_ms) VALUES(?,?,'section',?,?,?,?,'fake','fake','{}','queued',0,1,1)")
+            .bind(job_id).bind(&user_id).bind(&book_id).bind(&section_id).bind(&rev_id).bind(&provider_id).execute(pool).await.unwrap();
+    }
+
+    async fn seed_alignment_job(
+        pool: &sqlx::SqlitePool,
+        media: &crate::files::Files,
+        enable_stt: bool,
+    ) -> String {
+        let user_id = uuid::Uuid::new_v4().to_string();
+        let book_id = uuid::Uuid::new_v4().to_string();
+        let chapter_id = uuid::Uuid::new_v4().to_string();
+        let section_id = uuid::Uuid::new_v4().to_string();
+        let rev_id = uuid::Uuid::new_v4().to_string();
+        let rend_id = uuid::Uuid::new_v4().to_string();
+        let audio_rel = format!("audio/{book_id}/{section_id}/{rend_id}.mp3");
+        media.write_atomic(&audio_rel, b"synthetic-audio").unwrap();
+
+        sqlx::query("INSERT INTO users(id,username,username_normalized,display_name,password_hash,role,created_at_ms,updated_at_ms) VALUES(?,'u1','u1','U1','x','admin',1,1)")
+            .bind(&user_id).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO books(id,owner_id,title,created_at_ms,updated_at_ms) VALUES(?,?,'Book',1,1)")
+            .bind(&book_id).bind(&user_id).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO chapters(id,book_id,title,position,created_at_ms,updated_at_ms) VALUES(?,?,'Ch',0,1,1)")
+            .bind(&chapter_id).bind(&book_id).execute(pool).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO sections(id,chapter_id,title,position,current_revision_id,created_at_ms,updated_at_ms) VALUES(?,?,'Sec',0,?,1,1)")
+            .bind(&section_id).bind(&chapter_id).bind(&rev_id).execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO section_revisions(id,section_id,number,text,char_count,sha256,origin,created_by,created_at_ms) VALUES(?,?,1,'合成正文',4,?,'paste',?,1)")
+            .bind(&rev_id).bind(&section_id).bind("a".repeat(64)).bind(&user_id).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        sqlx::query("INSERT INTO audio_renditions(id,book_id,section_id,section_revision_id,provider_kind,provider_label,model_key,model_display_name,voice_key,voice_display_name,options_json,file_path,byte_size,duration_ms,chunk_map_json,created_by,created_at_ms) VALUES(?,?,?,?,'fake','Fake','fake','Fake','fake','Fake','{}',?,15,1000,'[{\"start_char\":0,\"end_char\":4,\"start_ms\":0,\"end_ms\":1000}]',?,1)")
+            .bind(&rend_id).bind(&book_id).bind(&section_id).bind(&rev_id).bind(&audio_rel).bind(&user_id).execute(pool).await.unwrap();
+        sqlx::query("UPDATE rendition_alignments SET status='queued',next_attempt_at_ms=0 WHERE rendition_id=?")
+            .bind(&rend_id).execute(pool).await.unwrap();
+        if enable_stt {
+            sqlx::query("UPDATE stt_settings SET enabled=1,endpoint_url='http://127.0.0.1:9999',health_status='ok' WHERE singleton=1")
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        rend_id
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn worker_shutdown_stops_new_claims_reaps_tasks_and_sanitizes_panic_join_error() {
+    async fn worker_normal_shutdown_exits_cleanly_with_success_outcome() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("app.sqlite");
         crate::db::migrate(&db).await.unwrap();
@@ -719,61 +813,444 @@ mod tests {
         worker.heartbeat_path = Some(dir.path().join("heartbeat"));
         worker.shutdown_grace = Duration::from_secs(2);
 
-        let panic_sentinel = format!("SENTINEL_PANIC_PAYLOAD_{}", uuid::Uuid::new_v4());
-        let panic_msg = panic_sentinel.clone();
-        let capture = test_capture::LogCapture::start();
         let (controller, shutdown) = Shutdown::channel();
-
-        let handle = tokio::spawn(worker.run_until_with_test_task(
-            2,
-            shutdown,
-            "injected_panic_task",
-            async move {
-                panic!("{panic_msg}");
-            },
-        ));
-
-        // Wait until the panicking task's JoinError has been observed and logged.
-        let mut saw_panic = false;
-        for _ in 0..50 {
-            if capture
-                .snapshot()
-                .iter()
-                .any(|l| l.contains("task=injected_panic_task") && l.contains("reason=panic"))
-            {
-                saw_panic = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert!(saw_panic, "expected JoinError panic exit log");
+        let handle = tokio::spawn(worker.run_until(2, shutdown));
 
         let started = std::time::Instant::now();
         controller.trigger();
-        let clean = tokio::time::timeout(Duration::from_secs(3), handle)
+        let outcome = tokio::time::timeout(Duration::from_secs(3), handle)
             .await
             .expect("worker shutdown timed out")
             .unwrap();
-        assert!(clean, "all worker tasks should drain cleanly");
+        assert!(outcome.clean, "all worker tasks should drain cleanly");
+        assert!(
+            outcome.exit_success(),
+            "normal shutdown must succeed with exit code 0"
+        );
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
 
-        let lines = capture.snapshot();
+    #[test]
+    fn worker_panic_hook_and_subtask_panic_real_stderr_and_abnormal_exit() {
+        let sentinel = format!("SENTINEL_PANIC_PAYLOAD_{}", uuid::Uuid::new_v4());
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "worker_ops::tests::worker_panic_hook_subprocess_helper",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("TALESHELF_TEST_PANIC_SENTINEL", &sentinel)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
-            lines.iter().all(|l| !l.contains(&panic_sentinel)),
-            "panic payload leaked into logs: {lines:?}"
+            output.status.success(),
+            "subprocess helper failed: stdout={stdout}\nstderr={stderr}"
         );
         assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("op=worker_shutdown_complete") && l.contains("remaining=0")),
-            "missing worker_shutdown_complete log: {lines:?}"
+            stderr.contains("worker_event op=worker_panic reason=panic"),
+            "missing worker_panic summary on real stderr: {stderr}"
         );
         assert!(
-            lines.iter().any(|l| l.contains("op=worker_task_exit")
-                && l.contains("task=backup")
-                && l.contains("reason=shutdown")),
-            "missing backup task shutdown exit log: {lines:?}"
+            stderr.contains("op=worker_task_exit task=injected_panic_task reason=panic"),
+            "missing task panic exit event on real stderr: {stderr}"
         );
+        assert!(
+            stderr.contains("op=worker_shutdown_complete remaining=0"),
+            "missing shutdown complete event on real stderr: {stderr}"
+        );
+        assert!(
+            !stderr.contains(&sentinel),
+            "panic payload leaked to real stderr: {stderr}"
+        );
+        assert!(
+            !stderr.contains("panicked at"),
+            "default Rust panic hook output leaked to real stderr: {stderr}"
+        );
+    }
+
+    #[ignore]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn worker_panic_hook_subprocess_helper() {
+        let sentinel = std::env::var("TALESHELF_TEST_PANIC_SENTINEL")
+            .unwrap_or_else(|_| "SENTINEL_PANIC_PAYLOAD_DEFAULT".into());
+        install_worker_panic_hook();
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("app.sqlite");
+        crate::db::migrate(&db).await.unwrap();
+        let pool = crate::db::open_checked(&db).await.unwrap();
+        let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
+        let heartbeat_path = dir.path().join("heartbeat");
+        std::fs::write(&heartbeat_path, std::process::id().to_string()).unwrap();
+
+        let mut worker = crate::tts::worker::Worker::new(pool.clone(), media.clone());
+        worker.backup_root = Some(dir.path().join("backups"));
+        worker.heartbeat_path = Some(heartbeat_path.clone());
+        worker.shutdown_grace = Duration::from_secs(2);
+
+        let (_controller, shutdown) = Shutdown::channel();
+        let panic_msg = sentinel.clone();
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            worker.run_until_with_test_task(2, shutdown, "injected_panic_task", async move {
+                panic!("{panic_msg}");
+            }),
+        )
+        .await
+        .expect("worker should drain automatically after critical task panic");
+
+        assert!(outcome.clean, "remaining tasks should drain cleanly");
+        assert!(
+            outcome.abnormal_exit && !outcome.exit_success(),
+            "critical subtask panic must produce non-zero exit outcome"
+        );
+        assert!(
+            !heartbeat_path.exists(),
+            "heartbeat file must not remain healthy after fatal subtask panic"
+        );
+        pool.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn worker_unexpected_subtask_exit_stops_claims_and_clears_heartbeat() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("app.sqlite");
+        crate::db::migrate(&db).await.unwrap();
+        let pool = crate::db::open_checked(&db).await.unwrap();
+        let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
+        let heartbeat_path = dir.path().join("heartbeat");
+        std::fs::write(&heartbeat_path, std::process::id().to_string()).unwrap();
+
+        let mut worker = crate::tts::worker::Worker::new(pool.clone(), media.clone());
+        worker.backup_root = Some(dir.path().join("backups"));
+        worker.heartbeat_path = Some(heartbeat_path.clone());
+        worker.shutdown_grace = Duration::from_secs(2);
+
+        let (_controller, shutdown) = Shutdown::channel();
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            worker.run_until_with_test_task(1, shutdown, "injected_unexpected_exit", async {}),
+        )
+        .await
+        .expect("worker should drain after unexpected subtask exit");
+
+        assert!(outcome.clean);
+        assert!(outcome.abnormal_exit && !outcome.exit_success());
+        assert!(
+            !heartbeat_path.exists(),
+            "heartbeat must be removed on unexpected subtask exit"
+        );
+        assert!(crate::health::worker(&heartbeat_path).is_err());
+    }
+
+    #[test]
+    fn tts_execute_and_pipeline_sanitize_non_canonical_multiline_id_on_real_stderr() {
+        let raw_id = "SENTINEL_RAW_JOB_ID\nFORGED_LOG_INJECTION=1";
+        let canonical_id = uuid::Uuid::new_v4().to_string();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "worker_ops::tests::tts_raw_id_log_subprocess_helper",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("TALESHELF_TTS_TIMINGS", "1")
+            .env("TALESHELF_TEST_RAW_JOB_ID", raw_id)
+            .env("TALESHELF_TEST_CANONICAL_JOB_ID", &canonical_id)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "subprocess helper failed: stdout={stdout}\nstderr={stderr}"
+        );
+        assert!(
+            !stderr.contains("SENTINEL_RAW_JOB_ID") && !stderr.contains("FORGED_LOG_INJECTION"),
+            "non-canonical multiline job ID leaked to real stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("TTS synthesize: chunk=0"),
+            "expected sanitized TTS synthesize line without non-canonical job ID: {stderr}"
+        );
+        assert!(
+            stderr.contains("TTS pipeline done=1 checked=0 sending=true in_flight=2"),
+            "expected sanitized TTS pipeline water line without non-canonical job ID: {stderr}"
+        );
+        assert!(
+            stderr.contains("TTS pipeline chunk=0 attempt=0 stage="),
+            "expected sanitized TTS pipeline stage line without non-canonical job ID: {stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("TTS synthesize: job={canonical_id} chunk=0")),
+            "canonical UUID job ID must remain preserved for monitor checks: {stderr}"
+        );
+    }
+
+    #[ignore]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tts_raw_id_log_subprocess_helper() {
+        let raw_id = std::env::var("TALESHELF_TEST_RAW_JOB_ID").unwrap();
+        let canonical_id = std::env::var("TALESHELF_TEST_CANONICAL_JOB_ID").unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("app.sqlite");
+        crate::db::migrate(&db).await.unwrap();
+        let pool = crate::db::open_checked(&db).await.unwrap();
+        let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
+        seed_tts_job(&pool, &raw_id).await;
+
+        let mut worker = crate::tts::worker::Worker::new(pool.clone(), media.clone());
+        worker.fake_enabled = true;
+        worker.test_emit_pipeline_water(&raw_id);
+        let claimed = worker.claim().await.unwrap();
+        assert_eq!(claimed.as_deref(), Some(raw_id.as_str()));
+        worker.execute(&raw_id).await.unwrap();
+
+        // Also verify canonical UUID job emits the original job=<uuid> format.
+        let dir2 = tempfile::tempdir().unwrap();
+        let db2 = dir2.path().join("app.sqlite");
+        crate::db::migrate(&db2).await.unwrap();
+        let pool2 = crate::db::open_checked(&db2).await.unwrap();
+        let media2 = Arc::new(crate::files::Files::open(&dir2.path().join("media")).unwrap());
+        seed_tts_job(&pool2, &canonical_id).await;
+        let mut worker2 = crate::tts::worker::Worker::new(pool2.clone(), media2);
+        worker2.fake_enabled = true;
+        assert_eq!(
+            worker2.claim().await.unwrap().as_deref(),
+            Some(canonical_id.as_str())
+        );
+        worker2.execute(&canonical_id).await.unwrap();
+
+        pool.close().await;
+        pool2.close().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn sqlite_pool_after_release_discards_cancelled_begin_without_dropping_clean_connections()
+    {
+        use sqlx::{sqlite::SqliteConnectOptions, Connection as _, SqliteConnection};
+        use std::task::{Context, Poll, Waker};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("verify.sqlite");
+        let opts = SqliteConnectOptions::new()
+            .filename(&db)
+            .create_if_missing(true)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .busy_timeout(Duration::from_millis(100));
+        let pool = crate::db::sqlite_pool_options(1)
+            .connect_with(opts.clone())
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE sample(i INTEGER)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut other = SqliteConnection::connect_with(&opts).await.unwrap();
+
+        // 1. Prove clean connections are reused (not discarded on normal release):
+        // SQLite TEMP tables are connection-scoped.
+        {
+            let mut conn = pool.acquire().await.unwrap();
+            sqlx::query("CREATE TEMP TABLE conn_marker(x INTEGER)")
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO conn_marker VALUES(42)")
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            let tx = conn.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            tx.commit().await.unwrap();
+        }
+        let mut conn = pool.acquire().await.unwrap();
+        let marker: i64 = sqlx::query_scalar("SELECT x FROM temp.conn_marker")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("normal release must reuse the same SQLite connection");
+        assert_eq!(marker, 42);
+
+        // 2. Reproduce SQLx 0.8.6 cancellation after SQLite worker confirms BEGIN IMMEDIATE
+        // while awaiting lock_handle(): conn.is_in_transaction() becomes true without a Transaction.
+        let mut entered_tx = false;
+        for wait_ms in [25, 50, 100, 200] {
+            let mut begin = conn.begin_with("BEGIN IMMEDIATE");
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(matches!(begin.as_mut().poll(&mut cx), Poll::Pending));
+            std::thread::sleep(Duration::from_millis(wait_ms));
+            // Second poll consumes the worker reply and parks in lock_handle() -> Pending.
+            let second = begin.as_mut().poll(&mut cx);
+            drop(second);
+            drop(begin);
+            if conn.is_in_transaction() {
+                entered_tx = true;
+                break;
+            }
+        }
+        assert!(
+            entered_tx && conn.is_in_transaction(),
+            "expected cancelled BEGIN IMMEDIATE to leave conn in_transaction=true"
+        );
+        drop(conn);
+
+        // 3. Re-acquiring from the single-connection pool must yield a clean replacement
+        // connection (after_release closed the dirty one), allowing independent writers
+        // and persisting subsequent writes after pool close.
+        let mut reused = pool.acquire().await.unwrap();
+        assert!(
+            !reused.is_in_transaction(),
+            "reused connection must not inherit an uncommitted transaction"
+        );
+        assert!(
+            sqlx::query("SELECT x FROM temp.conn_marker")
+                .fetch_one(&mut *reused)
+                .await
+                .is_err(),
+            "dirty connection must have been closed and replaced"
+        );
+        sqlx::query("INSERT INTO sample VALUES(1)")
+            .execute(&mut *reused)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO sample VALUES(2)")
+            .execute(&mut other)
+            .await
+            .expect("independent writer must not hit SQLITE_BUSY");
+        drop(reused);
+        pool.close().await;
+
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM sample")
+            .fetch_one(&mut other)
+            .await
+            .unwrap();
+        assert_eq!(count, 2, "writes on reused connection must persist");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tts_claim_stops_before_write_and_rolls_back_before_commit() {
+        for before_commit in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("app.sqlite");
+            crate::db::migrate(&db).await.unwrap();
+            let pool = crate::db::open_checked(&db).await.unwrap();
+            let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
+            let job_id = uuid::Uuid::new_v4().to_string();
+            seed_tts_job(&pool, &job_id).await;
+
+            let gate = Arc::new(crate::tts::worker::TestGate::new());
+            gate.arm();
+            let _release = ReleaseGateOnDrop(gate.clone());
+            let mut worker = crate::tts::worker::Worker::new(pool.clone(), media);
+            if before_commit {
+                worker.claim_before_commit_gate = Some(gate.clone());
+            } else {
+                worker.claim_before_write_gate = Some(gate.clone());
+            }
+            let (controller, shutdown) = Shutdown::channel();
+            let task = tokio::spawn(async move { worker.claim_with_wait_until(&shutdown).await });
+
+            tokio::time::timeout(Duration::from_secs(5), gate.entered())
+                .await
+                .expect("TTS claim should reach gate");
+            controller.trigger();
+            gate.release();
+
+            let (claimed, _) = tokio::time::timeout(Duration::from_secs(5), task)
+                .await
+                .expect("TTS claim should exit promptly after shutdown")
+                .unwrap()
+                .unwrap();
+            assert_eq!(claimed, None, "must not return claimed job after shutdown");
+
+            let row = sqlx::query("SELECT status,lease_owner FROM tts_jobs WHERE id=?")
+                .bind(&job_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(
+                row.get::<&str, _>("status"),
+                "queued",
+                "before_commit={before_commit}: job must remain queued"
+            );
+            assert!(row.get::<Option<String>, _>("lease_owner").is_none());
+            pool.close().await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn alignment_claim_stops_before_write_and_rolls_back_before_commit() {
+        for before_commit in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("app.sqlite");
+            crate::db::migrate(&db).await.unwrap();
+            let pool = crate::db::open_checked(&db).await.unwrap();
+            let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
+            let rend_id = seed_alignment_job(&pool, &media, true).await;
+
+            let gate = Arc::new(crate::tts::worker::TestGate::new());
+            gate.arm();
+            let _release = ReleaseGateOnDrop(gate.clone());
+            let align_worker = crate::audio::alignment::Worker {
+                pool: pool.clone(),
+                files: media.clone(),
+                fail_marker_sync: false,
+            };
+            let (controller, shutdown) = Shutdown::channel();
+            let aw = align_worker.clone();
+            let g = gate.clone();
+            let task = tokio::spawn(async move {
+                if before_commit {
+                    aw.claim_configured_with_gates(&shutdown, None, Some(&g))
+                        .await
+                } else {
+                    aw.claim_configured_with_gates(&shutdown, Some(&g), None)
+                        .await
+                }
+            });
+
+            tokio::time::timeout(Duration::from_secs(5), gate.entered())
+                .await
+                .expect("alignment claim should reach gate");
+            controller.trigger();
+            gate.release();
+
+            let claimed = tokio::time::timeout(Duration::from_secs(5), task)
+                .await
+                .expect("alignment claim should exit promptly after shutdown")
+                .unwrap()
+                .unwrap();
+            assert!(
+                claimed.is_none(),
+                "must not return claimed alignment after shutdown"
+            );
+
+            let row = sqlx::query(
+                "SELECT status,attempts,lease_owner FROM rendition_alignments WHERE rendition_id=?",
+            )
+            .bind(&rend_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                row.get::<&str, _>("status"),
+                "queued",
+                "before_commit={before_commit}: alignment must remain queued"
+            );
+            assert_eq!(row.get::<i64, _>("attempts"), 0);
+            assert!(row.get::<Option<String>, _>("lease_owner").is_none());
+
+            // Global single alignment slot must remain unblocked for the next worker.
+            let next_claim = align_worker.claim_configured().await.unwrap();
+            assert_eq!(
+                next_claim.as_ref().map(|(c, _)| c.id.as_str()),
+                Some(rend_id.as_str())
+            );
+            pool.close().await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -783,35 +1260,12 @@ mod tests {
         crate::db::migrate(&db).await.unwrap();
         let pool = crate::db::open_checked(&db).await.unwrap();
         let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
-
-        let user_id = uuid::Uuid::new_v4().to_string();
-        let book_id = uuid::Uuid::new_v4().to_string();
-        let chapter_id = uuid::Uuid::new_v4().to_string();
-        let section_id = uuid::Uuid::new_v4().to_string();
-        let rev_id = uuid::Uuid::new_v4().to_string();
-        let provider_id = uuid::Uuid::new_v4().to_string();
         let job_id = uuid::Uuid::new_v4().to_string();
-        sqlx::query("INSERT INTO users(id,username,username_normalized,display_name,password_hash,role,created_at_ms,updated_at_ms) VALUES(?,'u1','u1','U1','x','admin',1,1)")
-            .bind(&user_id).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO books(id,owner_id,title,created_at_ms,updated_at_ms) VALUES(?,?,'Book',1,1)")
-            .bind(&book_id).bind(&user_id).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO chapters(id,book_id,title,position,created_at_ms,updated_at_ms) VALUES(?,?,'Ch',0,1,1)")
-            .bind(&chapter_id).bind(&book_id).execute(&pool).await.unwrap();
-        let mut tx = pool.begin().await.unwrap();
-        sqlx::query("INSERT INTO sections(id,chapter_id,title,position,current_revision_id,created_at_ms,updated_at_ms) VALUES(?,?,'Sec',0,?,1,1)")
-            .bind(&section_id).bind(&chapter_id).bind(&rev_id).execute(&mut *tx).await.unwrap();
-        sqlx::query("INSERT INTO section_revisions(id,section_id,number,text,char_count,sha256,origin,created_by,created_at_ms) VALUES(?,?,1,'合成测试文本',6,?,'paste',?,1)")
-            .bind(&rev_id).bind(&section_id).bind("a".repeat(64)).bind(&user_id).execute(&mut *tx).await.unwrap();
-        tx.commit().await.unwrap();
-        sqlx::query("INSERT INTO tts_providers(id,kind,label,base_url,max_concurrency,chunk_chars,request_timeout_s,created_at_ms,updated_at_ms) VALUES(?,'fake','Fake','internal:',1,100,60,1,1)")
-            .bind(&provider_id).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO tts_models(id,provider_id,model_key,display_name,capabilities_json,option_schema_json,created_at_ms,updated_at_ms) VALUES(?,?,'fake','Fake','{\"max_input_chars\":100,\"count_rule\":\"chars\",\"timestamps\":\"none\",\"languages\":[\"zh\"]}','[]',1,1)")
-            .bind(uuid::Uuid::new_v4().to_string()).bind(&provider_id).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO tts_jobs(id,owner_id,kind,book_id,section_id,section_revision_id,provider_id,model_key,voice_key,options_json,status,queue_rank,created_at_ms,updated_at_ms) VALUES(?,?,'section',?,?,?,?,'fake','fake','{}','queued',0,1,1)")
-            .bind(&job_id).bind(&user_id).bind(&book_id).bind(&section_id).bind(&rev_id).bind(&provider_id).execute(&pool).await.unwrap();
+        seed_tts_job(&pool, &job_id).await;
 
         let gate = Arc::new(crate::tts::worker::TestGate::new());
         gate.arm();
+        let _release = ReleaseGateOnDrop(gate.clone());
         let mut worker = crate::tts::worker::Worker::new(pool.clone(), media.clone());
         worker.fake_enabled = true;
         worker.boundary_gate = Some(gate.clone());
@@ -831,11 +1285,12 @@ mod tests {
         // Trigger shutdown while execution stays blocked past grace window.
         let started = std::time::Instant::now();
         controller.trigger();
-        let clean = tokio::time::timeout(Duration::from_secs(3), handle)
+        let outcome = tokio::time::timeout(Duration::from_secs(3), handle)
             .await
             .expect("worker should abort stuck execution after bounded grace")
             .unwrap();
-        assert!(clean);
+        assert!(outcome.clean);
+        assert!(outcome.exit_success());
         assert!(started.elapsed() < Duration::from_secs(1));
 
         // Old lease must remain intact and cannot be preempted early.
@@ -901,32 +1356,7 @@ mod tests {
         crate::db::migrate(&db).await.unwrap();
         let pool = crate::db::open_checked(&db).await.unwrap();
         let media = Arc::new(crate::files::Files::open(&dir.path().join("media")).unwrap());
-
-        let user_id = uuid::Uuid::new_v4().to_string();
-        let book_id = uuid::Uuid::new_v4().to_string();
-        let chapter_id = uuid::Uuid::new_v4().to_string();
-        let section_id = uuid::Uuid::new_v4().to_string();
-        let rev_id = uuid::Uuid::new_v4().to_string();
-        let rend_id = uuid::Uuid::new_v4().to_string();
-        let audio_rel = format!("audio/{book_id}/{section_id}/{rend_id}.mp3");
-        media.write_atomic(&audio_rel, b"synthetic-audio").unwrap();
-
-        sqlx::query("INSERT INTO users(id,username,username_normalized,display_name,password_hash,role,created_at_ms,updated_at_ms) VALUES(?,'u1','u1','U1','x','admin',1,1)")
-            .bind(&user_id).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO books(id,owner_id,title,created_at_ms,updated_at_ms) VALUES(?,?,'Book',1,1)")
-            .bind(&book_id).bind(&user_id).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO chapters(id,book_id,title,position,created_at_ms,updated_at_ms) VALUES(?,?,'Ch',0,1,1)")
-            .bind(&chapter_id).bind(&book_id).execute(&pool).await.unwrap();
-        let mut tx = pool.begin().await.unwrap();
-        sqlx::query("INSERT INTO sections(id,chapter_id,title,position,current_revision_id,created_at_ms,updated_at_ms) VALUES(?,?,'Sec',0,?,1,1)")
-            .bind(&section_id).bind(&chapter_id).bind(&rev_id).execute(&mut *tx).await.unwrap();
-        sqlx::query("INSERT INTO section_revisions(id,section_id,number,text,char_count,sha256,origin,created_by,created_at_ms) VALUES(?,?,1,'合成正文',4,?,'paste',?,1)")
-            .bind(&rev_id).bind(&section_id).bind("a".repeat(64)).bind(&user_id).execute(&mut *tx).await.unwrap();
-        tx.commit().await.unwrap();
-        sqlx::query("INSERT INTO audio_renditions(id,book_id,section_id,section_revision_id,provider_kind,provider_label,model_key,model_display_name,voice_key,voice_display_name,options_json,file_path,byte_size,duration_ms,chunk_map_json,created_by,created_at_ms) VALUES(?,?,?,?,'fake','Fake','fake','Fake','fake','Fake','{}',?,15,1000,'[{\"start_char\":0,\"end_char\":4,\"start_ms\":0,\"end_ms\":1000}]',?,1)")
-            .bind(&rend_id).bind(&book_id).bind(&section_id).bind(&rev_id).bind(&audio_rel).bind(&user_id).execute(&pool).await.unwrap();
-        sqlx::query("UPDATE rendition_alignments SET status='queued',next_attempt_at_ms=0 WHERE rendition_id=?")
-            .bind(&rend_id).execute(&pool).await.unwrap();
+        let rend_id = seed_alignment_job(&pool, &media, false).await;
 
         let align_worker = crate::audio::alignment::Worker {
             pool: pool.clone(),
@@ -937,9 +1367,14 @@ mod tests {
         // Part A: alignment recovery exits promptly on shutdown while waiting for media lock.
         let shared_lock = media.snapshot_guard().await.unwrap();
         let (controller, shutdown) = Shutdown::channel();
+        let before_guard = Arc::new(tokio::sync::Notify::new());
         let aw = align_worker.clone();
-        let rec_task = tokio::spawn(async move { aw.recover_batch_until(0, &shutdown).await });
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let bg = before_guard.clone();
+        let rec_task =
+            tokio::spawn(async move { aw.recover_batch_with_hook(0, &shutdown, Some(&bg)).await });
+        tokio::time::timeout(Duration::from_secs(3), before_guard.notified())
+            .await
+            .expect("alignment recovery should reach media lock wait");
         let started = std::time::Instant::now();
         controller.trigger();
         tokio::time::timeout(Duration::from_secs(2), rec_task)

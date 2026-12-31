@@ -4,7 +4,7 @@ mod routes;
 mod tests;
 use crate::worker_ops::{
     begin_immediate_cancellable, is_shutdown_error, is_transient_sqlite_lock, log_error, log_event,
-    Shutdown, ShutdownInterrupted, WorkerOpError,
+    shutdown_io_error, Shutdown, ShutdownInterrupted, WorkerOpError,
 };
 use fs2::FileExt;
 pub(crate) use routes::routes;
@@ -74,21 +74,54 @@ fn regular(path: &Path) -> Result<File> {
 struct CancelReader<'a, R> {
     inner: R,
     shutdown: &'a Shutdown,
+    #[cfg(test)]
+    after_read_gate: Option<&'a Arc<crate::tts::worker::TestGate>>,
+    #[cfg(test)]
+    reads_after_shutdown: Option<&'a Arc<std::sync::atomic::AtomicUsize>>,
 }
 impl<'a, R> CancelReader<'a, R> {
     fn new(inner: R, shutdown: &'a Shutdown) -> Self {
-        Self { inner, shutdown }
+        Self {
+            inner,
+            shutdown,
+            #[cfg(test)]
+            after_read_gate: None,
+            #[cfg(test)]
+            reads_after_shutdown: None,
+        }
+    }
+    #[cfg(test)]
+    fn with_hooks(
+        inner: R,
+        shutdown: &'a Shutdown,
+        after_read_gate: Option<&'a Arc<crate::tts::worker::TestGate>>,
+        reads_after_shutdown: Option<&'a Arc<std::sync::atomic::AtomicUsize>>,
+    ) -> Self {
+        Self {
+            inner,
+            shutdown,
+            after_read_gate,
+            reads_after_shutdown,
+        }
     }
 }
 impl<R: Read> Read for CancelReader<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if self.shutdown.is_triggered() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                ShutdownInterrupted,
-            ));
+            #[cfg(test)]
+            if let Some(counter) = self.reads_after_shutdown {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            return Err(shutdown_io_error());
         }
-        self.inner.read(buf)
+        let n = self.inner.read(buf)?;
+        #[cfg(test)]
+        if n > 0 {
+            if let Some(gate) = self.after_read_gate {
+                gate.pause_blocking();
+            }
+        }
+        Ok(n)
     }
 }
 fn check_shutdown(shutdown: &Shutdown) -> Result<()> {
@@ -276,8 +309,14 @@ pub(crate) fn archive_path(root: &Path, name: &str) -> Result<PathBuf> {
 #[cfg(test)]
 #[derive(Clone, Default)]
 pub(crate) struct BackupHooks {
+    pub before_media_lock: Option<Arc<tokio::sync::Notify>>,
+    pub before_sqlite_lock: Option<Arc<tokio::sync::Notify>>,
+    pub before_claim: Option<Arc<crate::tts::worker::TestGate>>,
+    pub before_claim_commit: Option<Arc<crate::tts::worker::TestGate>>,
     pub after_claim: Option<Arc<crate::tts::worker::TestGate>>,
     pub during_copy: Option<Arc<crate::tts::worker::TestGate>>,
+    pub during_tar: Option<Arc<crate::tts::worker::TestGate>>,
+    pub tar_reads_after_shutdown: Option<Arc<std::sync::atomic::AtomicUsize>>,
     pub before_rename: Option<Arc<crate::tts::worker::TestGate>>,
 }
 #[allow(clippy::too_many_arguments)]
@@ -381,6 +420,10 @@ async fn build(
     #[cfg(test)]
     let during_copy = hooks.during_copy.clone();
     #[cfg(test)]
+    let during_tar = hooks.during_tar.clone();
+    #[cfg(test)]
+    let tar_reads_after_shutdown = hooks.tar_reads_after_shutdown.clone();
+    #[cfg(test)]
     let before_rename = hooks.before_rename.clone();
     let (size, sha) = tokio::task::spawn_blocking(move || -> Result<(u64, String)> {
         let _lease = lease_for_block;
@@ -460,11 +503,16 @@ async fn build(
             h.set_size(entry.byte_size);
             h.set_mode(0o600);
             h.set_cksum();
-            tar.append_data(
-                &mut h,
-                &entry.rel_path,
-                CancelReader::new(file, &shutdown_for_block),
-            )?;
+            #[cfg(test)]
+            let reader = CancelReader::with_hooks(
+                file,
+                &shutdown_for_block,
+                during_tar.as_ref(),
+                tar_reads_after_shutdown.as_ref(),
+            );
+            #[cfg(not(test))]
+            let reader = CancelReader::new(file, &shutdown_for_block);
+            tar.append_data(&mut h, &entry.rel_path, reader)?;
         }
         let output = tar.into_inner()?;
         output.sync_all()?;
@@ -594,10 +642,18 @@ async fn tick_owned(
         fs::create_dir_all(&root_create)
     })
     .await??;
+    #[cfg(test)]
+    if let Some(notify) = &hooks.before_media_lock {
+        notify.notify_one();
+    }
     let Some(guard) = media.snapshot_guard_until(shutdown).await? else {
         return Ok(());
     };
     let guard = Arc::new(guard);
+    #[cfg(test)]
+    if let Some(notify) = &hooks.before_sqlite_lock {
+        notify.notify_one();
+    }
     let Some(mut tx) = begin_immediate_cancellable(pool, shutdown).await? else {
         return Ok(());
     };
@@ -614,6 +670,10 @@ async fn tick_owned(
         enqueue_scratch_delete(&mut tx, &id).await?;
     }
     sqlx::query("UPDATE backups SET status='failed',error_message='备份中断，请重新备份',finished_at_ms=? WHERE status='running'").bind(crate::auth::now_ms()).execute(&mut *tx).await?;
+    #[cfg(test)]
+    if let Some(gate) = &hooks.before_claim {
+        gate.pause_async().await;
+    }
     let next: Option<String> = if shutdown.is_triggered() {
         None
     } else {
@@ -622,6 +682,16 @@ async fn tick_owned(
     if let Some(id) = &next {
         // Commit ownership with the claim, before build can create tmp/<id>.
         enqueue_scratch_delete(&mut tx, id).await?;
+    }
+    #[cfg(test)]
+    if next.is_some() {
+        if let Some(gate) = &hooks.before_claim_commit {
+            gate.pause_async().await;
+        }
+    }
+    if shutdown.is_triggered() {
+        tx.rollback().await?;
+        return Ok(());
     }
     tx.commit().await?;
     #[cfg(test)]
@@ -858,14 +928,58 @@ pub(crate) async fn run(
     backup_root: PathBuf,
     shutdown: Shutdown,
 ) {
+    #[cfg(test)]
+    {
+        run_with_hooks(
+            pool,
+            media,
+            backup_root,
+            shutdown,
+            BackupHooks::default(),
+            None,
+        )
+        .await;
+    }
+    #[cfg(not(test))]
+    {
+        run_impl(pool, media, backup_root, shutdown).await;
+    }
+}
+#[cfg(test)]
+pub(crate) async fn run_with_hooks(
+    pool: SqlitePool,
+    media: Arc<crate::files::Files>,
+    backup_root: PathBuf,
+    shutdown: Shutdown,
+    hooks: BackupHooks,
+    on_tick_done: Option<Arc<tokio::sync::Notify>>,
+) {
+    run_impl(pool, media, backup_root, shutdown, &hooks, on_tick_done).await;
+}
+async fn run_impl(
+    pool: SqlitePool,
+    media: Arc<crate::files::Files>,
+    backup_root: PathBuf,
+    shutdown: Shutdown,
+    #[cfg(test)] hooks: &BackupHooks,
+    #[cfg(test)] on_tick_done: Option<Arc<tokio::sync::Notify>>,
+) {
     loop {
         if shutdown.is_triggered() {
             break;
         }
-        if let Err(err) = tick_with_shutdown(&pool, &media, &backup_root, &shutdown).await {
+        #[cfg(test)]
+        let tick_result = tick_with_hooks(&pool, &media, &backup_root, &shutdown, hooks).await;
+        #[cfg(not(test))]
+        let tick_result = tick_with_shutdown(&pool, &media, &backup_root, &shutdown).await;
+        if let Err(err) = tick_result {
             if !is_shutdown_error(err.as_ref()) {
                 log_error("backup_maintenance", None, err.as_ref());
             }
+        }
+        #[cfg(test)]
+        if let Some(notify) = &on_tick_done {
+            notify.notify_one();
         }
         if shutdown.sleep(std::time::Duration::from_secs(2)).await {
             break;

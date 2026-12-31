@@ -374,6 +374,31 @@ impl Worker {
         &self,
         shutdown: &Shutdown,
     ) -> Result<Option<(Claim, crate::stt::Config)>> {
+        #[cfg(test)]
+        {
+            self.claim_configured_with_gates(shutdown, None, None).await
+        }
+        #[cfg(not(test))]
+        {
+            self.claim_configured_impl(shutdown).await
+        }
+    }
+    #[cfg(test)]
+    pub(crate) async fn claim_configured_with_gates(
+        &self,
+        shutdown: &Shutdown,
+        before_write: Option<&Arc<crate::tts::worker::TestGate>>,
+        before_commit: Option<&Arc<crate::tts::worker::TestGate>>,
+    ) -> Result<Option<(Claim, crate::stt::Config)>> {
+        self.claim_configured_impl(shutdown, before_write, before_commit)
+            .await
+    }
+    async fn claim_configured_impl(
+        &self,
+        shutdown: &Shutdown,
+        #[cfg(test)] before_write: Option<&Arc<crate::tts::worker::TestGate>>,
+        #[cfg(test)] before_commit: Option<&Arc<crate::tts::worker::TestGate>>,
+    ) -> Result<Option<(Claim, crate::stt::Config)>> {
         let Some(mut tx) = begin_immediate_cancellable(&self.pool, shutdown).await? else {
             return Ok(None);
         };
@@ -383,10 +408,23 @@ impl Worker {
             || config.view.health_status == "auth_failed"
             || shutdown.is_triggered()
         {
-            tx.commit().await?;
+            tx.rollback().await?;
             return Ok(None);
         }
-        let claim = self.claim_in(&mut tx).await?;
+        let claim = self
+            .claim_in_until(
+                &mut tx,
+                shutdown,
+                #[cfg(test)]
+                before_write,
+                #[cfg(test)]
+                before_commit,
+            )
+            .await?;
+        if shutdown.is_triggered() {
+            tx.rollback().await?;
+            return Ok(None);
+        }
         tx.commit().await?;
         Ok(claim.map(|claim| (claim, config)))
     }
@@ -399,6 +437,30 @@ impl Worker {
         self.recover_batch_until(after, &Shutdown::never()).await
     }
     pub(crate) async fn recover_batch_until(&self, after: i64, shutdown: &Shutdown) -> Result<i64> {
+        #[cfg(test)]
+        {
+            self.recover_batch_with_hook(after, shutdown, None).await
+        }
+        #[cfg(not(test))]
+        {
+            self.recover_batch_impl(after, shutdown).await
+        }
+    }
+    #[cfg(test)]
+    pub(crate) async fn recover_batch_with_hook(
+        &self,
+        after: i64,
+        shutdown: &Shutdown,
+        before_guard: Option<&Arc<tokio::sync::Notify>>,
+    ) -> Result<i64> {
+        self.recover_batch_impl(after, shutdown, before_guard).await
+    }
+    async fn recover_batch_impl(
+        &self,
+        after: i64,
+        shutdown: &Shutdown,
+        #[cfg(test)] before_guard: Option<&Arc<tokio::sync::Notify>>,
+    ) -> Result<i64> {
         if shutdown.is_triggered() {
             return Ok(after);
         }
@@ -410,6 +472,10 @@ impl Worker {
         } else {
             0
         };
+        #[cfg(test)]
+        if let Some(notify) = before_guard {
+            notify.notify_one();
+        }
         let Some(_guard) = self.guard_until(shutdown).await? else {
             return Ok(after);
         };
@@ -461,18 +527,38 @@ impl Worker {
         }
         Ok(next)
     }
+    #[cfg(test)]
     async fn claim_in(&self, c: &mut sqlx::SqliteConnection) -> Result<Option<Claim>> {
+        self.claim_in_until(c, &Shutdown::never(), None, None).await
+    }
+    async fn claim_in_until(
+        &self,
+        c: &mut sqlx::SqliteConnection,
+        shutdown: &Shutdown,
+        #[cfg(test)] before_write: Option<&Arc<crate::tts::worker::TestGate>>,
+        #[cfg(test)] before_commit: Option<&Arc<crate::tts::worker::TestGate>>,
+    ) -> Result<Option<Claim>> {
         let now = crate::auth::now_ms();
         sqlx::query("UPDATE rendition_alignments SET status='queued',attempts=max(0,attempts-1),lease_owner=NULL,lease_expires_at_ms=NULL,last_error=NULL WHERE status='running' AND lease_expires_at_ms<=?").bind(now).execute(&mut *c).await?;
+        if shutdown.is_triggered() {
+            return Ok(None);
+        }
         let busy: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM rendition_alignments WHERE status='running')",
         )
         .fetch_one(&mut *c)
         .await?;
-        if busy {
+        if busy || shutdown.is_triggered() {
             return Ok(None);
         }
         let next: Option<(String,i64)> = sqlx::query_as("SELECT rendition_id,generation FROM rendition_alignments WHERE status='queued' AND next_attempt_at_ms<=? ORDER BY updated_at_ms,rendition_id LIMIT 1").bind(now).fetch_optional(&mut *c).await?;
+        #[cfg(test)]
+        if let Some(gate) = before_write {
+            gate.pause_async().await;
+        }
+        if shutdown.is_triggered() {
+            return Ok(None);
+        }
         let claim = if let Some((id, generation)) = next {
             let owner = uuid::Uuid::new_v4().to_string();
             sqlx::query("UPDATE rendition_alignments SET status='running',last_error=NULL,attempts=attempts+1,stt_version=(SELECT version FROM stt_settings WHERE singleton=1),lease_owner=?,lease_expires_at_ms=?,updated_at_ms=? WHERE rendition_id=?").bind(&owner).bind(now+60_000).bind(now).bind(&id).execute(&mut *c).await?;
@@ -484,6 +570,12 @@ impl Worker {
         } else {
             None
         };
+        #[cfg(test)]
+        if claim.is_some() {
+            if let Some(gate) = before_commit {
+                gate.pause_async().await;
+            }
+        }
         Ok(claim)
     }
     async fn owns(&self, c: &mut sqlx::SqliteConnection, claim: &Claim) -> Result<bool> {

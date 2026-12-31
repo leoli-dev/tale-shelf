@@ -91,12 +91,7 @@ impl Files {
     pub(crate) async fn snapshot_guard(&self) -> io::Result<std::fs::File> {
         self.snapshot_guard_until(&crate::worker_ops::Shutdown::never())
             .await?
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::Interrupted,
-                    crate::worker_ops::ShutdownInterrupted,
-                )
-            })
+            .ok_or_else(crate::worker_ops::shutdown_io_error)
     }
     pub(crate) async fn snapshot_guard_until(
         &self,
