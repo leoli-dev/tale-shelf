@@ -31,7 +31,28 @@ async function hold(page,pattern){let arrival,release,finish;const arrived=new P
  // A genuine completed-history request is held while a later failed-tab intent wins.
  const stale=await hold(page,'**/api/v1/jobs/history?*status=completed*');await page.getByRole('radio',{name:/已完成/}).check();await stale.arrived;await page.getByRole('radio',{name:/失败/}).check();await page.locator('.p0-job[data-status=failed]').first().waitFor();await stale.release();assert.equal(await page.locator('.p0-job[data-status=completed]').count(),0);checks.push('Held real completed response cannot replace the later failed tab');
  await page.getByRole('radio',{name:/已完成/}).check();await page.locator('.p0-job[data-status=completed]').first().waitFor();assert.equal(await page.locator('.p0-job').count(),20);
- const ids=await page.locator('.p0-job').evaluateAll(ns=>ns.map(n=>n.dataset.jobId));await page.getByRole('button',{name:'显示更早的 20 条',exact:true}).click();await page.waitForFunction(()=>document.querySelectorAll('.p0-job').length===40);const optionsBefore=await page.getByLabel('按书筛选',{exact:true}).locator('option').count();const append=await hold(page,'**/api/v1/jobs/history?*cursor=*');await page.getByRole('button',{name:'显示更早的 20 条',exact:true}).click();await append.arrived;const facets=await hold(page,'**/api/v1/jobs/filters*');await api(page,'POST',`/jobs/${f.jobs[48].id}/pause`);await facets.arrived;assert.equal(await page.locator('.p0-job').count(),40);assert.equal(await page.getByLabel('按书筛选',{exact:true}).locator('option').count(),optionsBefore);await facets.release();await append.release();await page.waitForFunction(()=>document.querySelectorAll('.p0-job').length===44);checks.push('Held append and facet refresh survive genuine queued-to-paused shared polling with forty rows and choices preserved');const all=await page.locator('.p0-job').evaluateAll(ns=>ns.map(n=>n.dataset.jobId));assert.equal(new Set(all).size,44);assert.ok(all.includes(f.jobs[43].id));assert.ok(!all.includes(f.jobs[44].id));checks.push('Actual history pages 20 + 20 + 4; no duplicate ties; 29-day included and 31-day excluded');
+ const ids=await page.locator('.p0-job').evaluateAll(ns=>ns.map(n=>n.dataset.jobId));
+ await page.locator('.queue-history-more').scrollIntoViewIfNeeded();
+ await page.waitForFunction(()=>document.querySelectorAll('.p0-job').length===40);
+ const optionsBefore=await page.getByLabel('按书筛选',{exact:true}).locator('option').count();
+ const append=await hold(page,'**/api/v1/jobs/history?*cursor=*');
+ await page.locator('.queue-history-more').scrollIntoViewIfNeeded();
+ await append.arrived;
+ const facets=await hold(page,'**/api/v1/jobs/filters*');
+ await api(page,'POST',`/jobs/${f.jobs[48].id}/pause`);
+ await facets.arrived;
+ assert.equal(await page.locator('.p0-job').count(),40);
+ assert.equal(await page.getByLabel('按书筛选',{exact:true}).locator('option').count(),optionsBefore);
+ await facets.release();
+ await append.release();
+ await page.waitForFunction(()=>document.querySelectorAll('.p0-job').length===44);
+ checks.push('Held append and facet refresh survive genuine queued-to-paused shared polling with forty rows and choices preserved');
+ const all=await page.locator('.p0-job').evaluateAll(ns=>ns.map(n=>n.dataset.jobId));
+ assert.deepEqual(all.slice(0,20),ids);
+ assert.equal(new Set(all).size,44);
+ assert.ok(all.includes(f.jobs[43].id));
+ assert.ok(!all.includes(f.jobs[44].id));
+ checks.push('Actual history pages 20 + 20 + 4; no duplicate ties; 29-day included and 31-day excluded');
  fs.writeFileSync(file('pagination.json'),JSON.stringify({first:ids,all,day29:f.jobs[43].id,day31:f.jobs[44].id},null,2));
  for(const group of await page.locator('.queue-history-group').all()){assert.equal(await group.locator('header .book').count(),1);const sections=await group.locator('.p0-job').count();assert.ok(sections>0);}
  await capture('queue-done-1440','queue-done-1440',1440);await capture('queue-done-390','queue-done-390',390);

@@ -1,4 +1,4 @@
-import {Fragment, type ReactNode} from 'react';
+import {Fragment, useEffect, useRef, type ReactNode} from 'react';
 import type {useQueueHistory} from '../../features/queue/useQueueHistory';
 import {finishedTime, historyBatchEntries, historyBatchTag, historyGroups, type Job} from '../../features/queue/data';
 import {Banner} from '../../ui/Banner';
@@ -14,15 +14,32 @@ export function QueueHistoryPager({history, children}: {
   children: ReactNode;
 }) {
   const {items, loading, stale, error, next_cursor, extending, refresh, more} = history;
+  const footer = useRef<HTMLDivElement>(null);
+  const autoLoad = typeof IntersectionObserver !== 'undefined';
+  const canLoad = !!next_cursor && !loading && !stale && !error;
+
+  useEffect(() => {
+    if (!autoLoad || !canLoad || !footer.current) return;
+    let active = true;
+    const observer = new IntersectionObserver(entries => {
+      if (!active || !entries.some(entry => entry.isIntersecting)) return;
+      // Ignore repeated notifications before React commits the loading state.
+      active = false;
+      void more();
+    }, {rootMargin: '0px 0px 400px 0px'});
+    observer.observe(footer.current);
+    return () => {
+      active = false;
+      observer.disconnect();
+    };
+  }, [autoLoad, canLoad, more]);
 
   return <>
-    <div aria-busy={loading} inert={(loading || stale) && items.length > 0}>{children}</div>
-    {(next_cursor || items.length > 20) && <div className="queue-history-more">
+    <div aria-busy={loading} inert={(stale || (loading && !extending)) && items.length > 0}>{children}</div>
+    {(next_cursor || items.length > 20) && <div ref={footer} className="queue-history-more">
       {extending && error ? <Banner kind="warn">{error}<Button onClick={refresh}>重新读取</Button></Banner> : <>
-        <span role="status">{`已显示${next_cursor ? '' : '全部'} ${items.length} 条`}</span>
-        {next_cursor && <Button disabled={loading || stale} title={loading ? '正在读取更早的任务' : undefined} onClick={more}>
-          {loading ? '正在读取…' : '显示更早的 20 条'}
-        </Button>}
+        <span role="status">{loading && extending ? '正在读取更早的任务…' : `已显示${next_cursor ? '' : '全部'} ${items.length} 条`}</span>
+        {!autoLoad && next_cursor && <Button disabled={!canLoad} onClick={more}>加载更多</Button>}
       </>}
     </div>}
   </>;

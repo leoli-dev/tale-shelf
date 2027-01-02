@@ -6,7 +6,8 @@ async function verify({page,api,hold,f,out,origin}){
  // Keep all historical rows/pages admitted; a real newly completed section must
  // appear without replacing the old cursor, even while an old append is held.
  await api(page,'POST','/queue/pause');await page.goto(origin+'/queue?tab=done&book='+f.books[0].id);await page.waitForFunction(()=>document.querySelectorAll('.p0-job').length===20);
- const append=await hold(page,'**/api/v1/jobs/history?*cursor=*');await page.getByRole('button',{name:'显示更早的 20 条',exact:true}).click();await append.arrived;
+ const append=await hold(page,'**/api/v1/jobs/history?*cursor=*');
+ await page.locator('.queue-history-more').scrollIntoViewIfNeeded();await append.arrived;
  let book=await api(page,'GET','/books/'+f.books[0].id),chapter=book.chapters[0];const section=await api(page,'POST',`/chapters/${chapter.id}/sections`,{title:'真实完成后追加的新节',text:'新任务通过真实工作进程完成。'},{'If-Match':`"${chapter.version}"`});
  const job=await api(page,'POST',`/sections/${section.id}/generate`,{preset_id:f.preset.id},{'Idempotency-Key':randomUUID()});await api(page,'POST','/queue/resume');const finished=await wait(()=>api(page,'GET',`/jobs/${job.id}`),j=>j.status==='completed',60000);
  await page.locator(`[data-job-id="${job.id}"]`).waitFor({timeout:35000});assert.equal(await page.locator('.p0-job').count(),23);await append.release();await page.waitForFunction(()=>document.querySelectorAll('.p0-job').length===23);assert.equal(await page.locator(`[data-job-id="${job.id}"]`).count(),1);record('Real worker completion appears during held append; authoritative requested extent rebases before obsolete append releases; 23 unique final rows');
