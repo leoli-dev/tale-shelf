@@ -29,6 +29,13 @@ function setup(list=null){
 }
 
 async function pager(t){
+ const original=globalThis.IntersectionObserver,observed=new Set();
+ globalThis.IntersectionObserver=class {
+  constructor(callback,options){this.options=options;this.notify=isIntersecting=>callback([{isIntersecting}]);}
+  observe(node){assert.ok(node);observed.add(this);}
+  disconnect(){observed.delete(this);}
+ };
+ t.after(()=>{if(original)globalThis.IntersectionObserver=original;else delete globalThis.IntersectionObserver;});
  const focused=[],scrolled=[],ownerDocument=new EventTarget();
  const displayed=()=>historyGroups(f.latest.items).flatMap(group=>group.chapters.flat()).map(job=>job.id);
  const f=setup({ownerDocument,querySelectorAll(selector){
@@ -48,19 +55,30 @@ async function pager(t){
   await f.resolve(f.requests.at(-1),page(items,version,cursor));
   await f.resolve(f.requests.at(-1),facets(version));
  }
- const more=()=>act(async()=>{f.tree.root.findByType('button').props.onClick();});
- return {f,focused,scrolled,ownerDocument,displayed,publish,more};
+ const more=()=>act(async()=>{assert.equal(observed.size,1);[...observed][0].notify(true);});
+ return {f,focused,scrolled,ownerDocument,displayed,publish,more,observed};
 }
 
 const sections=(last,n)=>rows('job',n).map((job,i)=>({...job,id:'job-'+(last-i),section_position:last-i-1}));
 
-test('paging appends earlier sections without reordering existing rows, scrolling or moving focus',async t=>{
- const {f,focused,scrolled,displayed,publish,more}=await pager(t);
+test('approaching the footer requests one page and appends without reordering, scrolling or moving focus',async t=>{
+ const {f,focused,scrolled,displayed,publish,more,observed}=await pager(t);
+ assert.equal(observed.size,0);
  await publish(sections(365,20),'next');
  const first=displayed();
- await more();
+ assert.equal(f.tree.root.findAllByType('button').length,0);
+ const [observer]=observed;
+ assert.equal(observer.options.rootMargin,'0px 0px 400px 0px');
+ const before=f.requests.length;
+ await act(async()=>observer.notify(false));
+ assert.equal(f.requests.length,before);
+ await act(async()=>{observer.notify(true);observer.notify(true);});
+ assert.equal(observed.size,0);
+ assert.equal(f.requests.length,before+1);
  assert.equal(f.requests.at(-1).options.query.cursor,'next');
- assert.equal(f.tree.root.findByType('button').props.disabled,true);
+ assert.equal(f.requests.at(-1).options.query.limit,'20');
+ assert.equal(f.tree.root.findByProps({'aria-busy':true}).props.inert,false);
+ assert.equal(f.tree.root.findByProps({role:'status'}).children.join(''),'正在读取更早的任务…');
  assert.deepEqual(displayed(),first);
  await publish(sections(345,20),'last');
  assert.deepEqual(displayed(),[...first,...sections(345,20).map(job=>job.id)]);
@@ -69,10 +87,12 @@ test('paging appends earlier sections without reordering existing rows, scrollin
  assert.equal(f.tree.root.findByProps({role:'status'}).children.join(''),'已显示 40 条');
  const firstTwo=displayed();
  await more();
+ assert.equal(f.requests.at(-1).options.query.cursor,'last');
  await publish(sections(325,3),null);
  assert.deepEqual(displayed(),[...firstTwo,'job-325','job-324','job-323']);
  assert.deepEqual(scrolled,[]);
  assert.deepEqual(focused,[]);
+ assert.equal(observed.size,0);
  assert.equal(f.tree.root.findAllByType('button').length,0);
  assert.equal(f.tree.root.findByProps({role:'status'}).children.join(''),'已显示全部 43 条');
 });
@@ -92,20 +112,39 @@ test('a newer job during paging and passive refreshes respect server order witho
  assert.deepEqual(focused,[]);
 });
 
+test('a late footer notification cannot interrupt a refresh or reuse a stale cursor',async t=>{
+ const {f,observed,publish}=await pager(t);
+ await publish(sections(365,20),'old');
+ const [oldObserver]=observed;
+ await f.update({facet:facets('2:0')});
+ const refresh=f.requests.at(-1);
+ assert.equal(observed.size,0);
+ await act(async()=>oldObserver.notify(true));
+ assert.equal(f.requests.at(-1),refresh);
+ assert.equal(refresh.options.signal.aborted,false);
+ await act(async()=>refresh.reject(new Error('unavailable')));
+ assert.equal(f.latest.stale,true);
+ assert.equal(observed.size,0);
+ assert.equal(f.tree.root.findByProps({'aria-busy':false}).props.inert,true);
+});
+
 test('a failed page offers an inline retry at the requested extent and appends the recovered rows in place',async t=>{
- const {f,scrolled,focused,displayed,publish,more}=await pager(t);
+ const {f,scrolled,focused,displayed,publish,more,observed}=await pager(t);
  await publish(sections(365,20),'next');
  const first=displayed();
  await more();
  await act(async()=>f.requests.at(-1).reject(new Error('unavailable')));
  assert.equal(f.latest.items.length,20);
  assert.deepEqual(scrolled,[]);
+ assert.equal(observed.size,0);
  const footer=f.tree.root.findByProps({className:'queue-history-more'});
- assert.equal(footer.findByProps({role:'alert'}).findByType('button').children.join(''),'重新读取');
- await more();
+ const retry=footer.findByProps({role:'alert'}).findByType('button');
+ assert.equal(retry.children.join(''),'重新读取');
+ await act(async()=>{retry.props.onClick();});
  assert.equal(f.requests.at(-1).options.query.limit,'40');
  assert.equal(f.requests.at(-1).options.query.cursor,undefined);
  await publish(sections(365,40),'later');
+ assert.equal(observed.size,1);
  assert.equal(f.latest.extending,false);
  assert.deepEqual(displayed().slice(0,20),first);
  assert.equal(displayed().at(-1),'job-326');

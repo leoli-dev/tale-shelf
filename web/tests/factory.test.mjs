@@ -1327,7 +1327,8 @@ test('QueueHistory associates each failed job row with its batch retry button wh
   const retry=()=>buttonByText(tree.root,'重试本批失败');
   assert.equal(retry().props.disabled,true);
   assert.match(retry().props.title,/当前显示的任务/);
-  await act(async()=>buttonByText(tree.root,'显示更早的 20 条').props.onClick());
+  // The test renderer has no IntersectionObserver, so use the manual fallback.
+  await act(async()=>buttonByText(tree.root,'加载更多').props.onClick());
   assert.equal(retry().props.disabled,false);
   const warning=tree.root.findByProps({id:retry().props['aria-describedby']});
   assert.match(textOf(warning),/筛选范围外和未加载的任务.*完全重试/);
